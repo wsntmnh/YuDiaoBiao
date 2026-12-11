@@ -50,10 +50,9 @@ PYEOF
 
 echo "=== 4. 版本一致性检查 ==="
 PBX_VERSION=$(grep -m1 'MARKETING_VERSION = ' YuDiaoBiao.xcodeproj/project.pbxproj | sed 's/.*MARKETING_VERSION = //; s/;.*//')
-PBX_BUILD=$(grep -m1 'CURRENT_PROJECT_VERSION = 1;' YuDiaoBiao.xcodeproj/project.pbxproj | sed 's/.*CURRENT_PROJECT_VERSION = //; s/;.*//')
+PBX_BUILD=$(grep -m1 'CURRENT_PROJECT_VERSION = ' YuDiaoBiao.xcodeproj/project.pbxproj | sed 's/.*CURRENT_PROJECT_VERSION = //; s/;.*//')
 echo "pbxproj: version $PBX_VERSION build $PBX_BUILD"
-grep -q "1.0.0" 说明.txt || { echo "❌ 说明.txt 里没有 1.0.0"; exit 1; }
-grep -q "build 1" 说明.txt || { echo "❌ 说明.txt 里没有 build 1"; exit 1; }
+grep -q "版本：$PBX_VERSION build $PBX_BUILD" 说明.txt || { echo "❌ 说明.txt 里的版本和 pbxproj 不一致（应为 $PBX_VERSION build $PBX_BUILD）"; exit 1; }
 echo "✅ 版本一致"
 
 echo "✅ 全部检查通过"
