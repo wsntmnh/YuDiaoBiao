@@ -121,6 +121,24 @@ final class WebViewModel: NSObject, ObservableObject {
         }
     }
 
+    /// 重新生成登录二维码（只刷新登录框里的 iframe，页面和登录框不动）。
+    func refreshWeChatQRCode() {
+        qrSaveMessage = nil
+        webView.evaluateJavaScript("""
+            (function () {
+              var f = document.querySelector('#account-auth-provider-iframe')
+                || document.querySelector('iframe[src*="open.weixin.qq.com"]');
+              if (!f) return false;
+              f.src = f.src;
+              return true;
+            })()
+            """) { [weak self] result, _ in
+            if result as? Bool != true {
+                DispatchQueue.main.async { self?.qrSaveMessage = "没找到二维码，点底栏刷新重新登录" }
+            }
+        }
+    }
+
     @objc func image(_ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer) {
         DispatchQueue.main.async {
             if error == nil {
@@ -248,11 +266,18 @@ struct ContentView: View {
                     ShareLink(item: documentURL) {
                         Image(systemName: "square.and.arrow.up")
                     }
+                    Text(appVersion)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 }
             }
             .navigationTitle("荣威预调表")
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     }
 
     private var weChatTipCard: some View {
@@ -265,17 +290,19 @@ struct ContentView: View {
                     Image(systemName: "xmark")
                 }
             }
-            Text("这页是微信扫码登录：用另一台手机的微信扫屏幕上的二维码；或点下面把二维码保存到相册，再到微信「扫一扫」→ 相册里选它。扫完会自动进入文档，全程不用离开本 App。")
+            Text("最稳的办法：用另一台手机的微信扫这个码，扫完直接在 App 里进文档。同一台手机保存二维码再去微信扫，微信会自己打开文档、回不到 App；真要这么扫，确认后手动切回本 App，页面没变就点“刷新二维码”重新扫。也可以点登录框里的“手机号”，全程在 App 里登录。")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
             HStack(spacing: 12) {
                 Button("保存二维码到相册") { model.saveWeChatQRCode() }
                     .buttonStyle(.borderedProminent)
-                if let message = model.qrSaveMessage {
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
+                Button("刷新二维码") { model.refreshWeChatQRCode() }
+                    .buttonStyle(.bordered)
+            }
+            if let message = model.qrSaveMessage {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
             }
         }
         .padding()
