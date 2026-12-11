@@ -466,14 +466,6 @@ final class WebViewModel: NSObject, ObservableObject {
     }
     /// 当前模式的顶部上移量（负数是往上贴）。
     var currentTopOffset: CGFloat { useDesktopUA ? desktopTopOffset : mobileTopOffset }
-    /// 顶部微调：每次 5pt，夹在 -80…0，只调指定的模式。
-    func adjustTopOffset(by delta: CGFloat, forDesktop: Bool) {
-        if forDesktop {
-            desktopTopOffset = min(0, max(-80, desktopTopOffset + delta))
-        } else {
-            mobileTopOffset = min(0, max(-80, mobileTopOffset + delta))
-        }
-    }
     // 常用字：反复要填的字（比如人名），存在手机里；点一个
     // 设成当前要粘的，双击表格格子就把这个粘进编辑框。
     @Published var commonPhrases: [String] = UserDefaults.standard.stringArray(forKey: "ydb_common_phrases") ?? [] {
@@ -882,21 +874,11 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section("顶部微调") {
-                    HStack {
-                        Text("手机版顶部")
-                        Spacer()
-                        Button("－") { model.adjustTopOffset(by: -5, forDesktop: false) }
-                        Text("\(Int(model.mobileTopOffset))")
-                            .frame(minWidth: 44)
-                        Button("＋") { model.adjustTopOffset(by: 5, forDesktop: false) }
+                    Stepper(value: $model.mobileTopOffset, in: -80...0, step: 5) {
+                        Text("手机版顶部：\(Int(model.mobileTopOffset))")
                     }
-                    HStack {
-                        Text("电脑版顶部")
-                        Spacer()
-                        Button("－") { model.adjustTopOffset(by: -5, forDesktop: true) }
-                        Text("\(Int(model.desktopTopOffset))")
-                            .frame(minWidth: 44)
-                        Button("＋") { model.adjustTopOffset(by: 5, forDesktop: true) }
+                    Stepper(value: $model.desktopTopOffset, in: -80...0, step: 5) {
+                        Text("电脑版顶部：\(Int(model.desktopTopOffset))")
                     }
                     Text("负数是往上贴，每次调 5pt，调完马上生效，存在手机里。")
                         .font(.footnote)
