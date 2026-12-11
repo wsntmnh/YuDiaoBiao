@@ -5,15 +5,13 @@ import WebKit
 
 /// 荣威预调表：内嵌 WKWebView 打开腾讯文档表格，登录在本 App 里完成。
 ///
-/// 微信登录的关键点（2026-12-11 实测）：
-/// - 登录框里的二维码不是主页面跳转，而是内嵌在 iframe 里
-///   （open.weixin.qq.com），主页面地址一直是 docs.qq.com，
-///   所以不能靠主页面地址判断扫码页，要轮询查 iframe。
+/// 微信登录只用扫码，不跳微信 App（跳转微信登录已删除）：
+/// - 登录框里的二维码内嵌在 iframe 里（open.weixin.qq.com），
+///   主页面地址一直是 docs.qq.com，所以轮询查 iframe 来判断扫码页。
 /// - iframe 是跨域的，主页面 JS 够不着里面的二维码图片，
 ///   保存二维码改成：给网页截图，用 Vision 找二维码、裁出来再存相册。
-/// - 扫码页会尝试用 weixin:// 跳到微信 App，跳出去授权完就
-///   直接在微信里打开文档，回不来；所以 weixin:// 一律在网页里拦下，
-///   登录全程留在本 App。
+/// - weixin:// 一律在网页里拦下，且已从跳转白名单里删掉，
+///   微信登录只走扫码，扫完直接在 App 里进文档。
 let documentURL = URL(string: "https://docs.qq.com/sheet/DTnZTUGhXdHpzS01x?tab=BB08J2")!
 
 final class WebViewModel: NSObject, ObservableObject {
@@ -290,7 +288,7 @@ struct ContentView: View {
                     Image(systemName: "xmark")
                 }
             }
-            Text("最稳的办法：用另一台手机的微信扫这个码，扫完直接在 App 里进文档。同一台手机保存二维码再去微信扫，微信会自己打开文档、回不到 App；真要这么扫，确认后手动切回本 App，页面没变就点“刷新二维码”重新扫。也可以点登录框里的“手机号”，全程在 App 里登录。")
+            Text("微信登录只用扫码，不会跳到微信 App。用另一台手机的微信扫这个码，扫完直接在 App 里进文档。也可以保存二维码到相册，再到微信「扫一扫」→ 相册里选它；或点登录框里的“手机号”登录。")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
             HStack(spacing: 12) {
