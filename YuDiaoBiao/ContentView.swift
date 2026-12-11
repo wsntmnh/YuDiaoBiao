@@ -61,6 +61,13 @@ let chromeScript = """
     } catch (e) { return null; }
   };
   window.__ydbTopHidden = true;
+  // 1.2.3 诊断版：先把所有隐藏关掉，只留诊断。1.2.2 里顶栏
+  // 已经加了“页面没铺开时不动”的保险、底部也一个都认不到，
+  // 照理什么都没藏，可页面还是白的——得先确认白页到底是藏
+  // 出来的，还是页面自己就没加载出来。这版什么都不藏，如果
+  // 表格能出来，说明是藏的问题；如果还是白的，就是加载的
+  // 问题，再查加载。
+  window.__ydbHideEnabled = false;
   window.__ydbTopBar = null;
   window.__ydbFindTopBar = function () {
     try {
@@ -76,6 +83,7 @@ let chromeScript = """
     } catch (e) { return null; }
   };
   window.__ydbApplyTopHidden = function () {
+    if (window.__ydbHideEnabled === false) return;
     var bar = window.__ydbTopBar;
     if (!bar || !document.contains(bar)) {
       bar = window.__ydbFindTopBar();
@@ -348,6 +356,7 @@ let chromeScript = """
     } catch (e) { return []; }
   };
   window.__ydbApplyBottomHidden = function () {
+    if (window.__ydbHideEnabled === false) return;
     // 每次都重新找一遍，再和以前藏过的合并：新冒出来的按钮能藏掉，
     // 以前藏过的点“显示”时也能找回来。
     var cached = window.__ydbBottomBars || [];
