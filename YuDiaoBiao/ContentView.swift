@@ -81,7 +81,26 @@ let chromeScript = """
       var isTabBar = function (t) {
         return t.indexOf('发运') !== -1 || t.indexOf('移库') !== -1 || t.indexOf('数据') !== -1;
       };
-      // 一、采样底部区域的点，往上找 fixed / absolute 的小控件。
+      var inBottom = function (r) {
+        return r.height >= 25 && r.height <= 130 && r.top >= vh * 0.5 && r.bottom <= vh * 0.97 && r.width < vw * 0.95;
+      };
+      // 零、AI 按钮：直接找文字是 AI 的按钮。
+      var btns = document.querySelectorAll('button, [role="button"], a');
+      for (var b = 0; b < btns.length; b++) {
+        var btn = btns[b];
+        var label = (btn.textContent || '').trim();
+        var al = (btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '');
+        if (label === 'AI' || al.indexOf('AI') !== -1) {
+          var rb = btn.getBoundingClientRect();
+          if (inBottom(rb) && !isTabBar(label)) { add(btn); continue; }
+          var pb = btn.parentElement;
+          for (var kb = 0; kb < 4 && pb && pb !== document.body; kb++) {
+            if (inBottom(pb.getBoundingClientRect())) { add(pb); break; }
+            pb = pb.parentElement;
+          }
+        }
+      }
+      // 一、采样底部区域的点，往上找 fixed / sticky / absolute 的小控件。
       var ys = [0.62, 0.7, 0.78, 0.86, 0.93];
       var xs = [0.08, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95];
       for (var i = 0; i < ys.length; i++) {
@@ -90,29 +109,31 @@ let chromeScript = """
           if (!el) continue;
           var p = el;
           for (var k = 0; k < 8 && p && p !== document.body; k++) {
-            var r = p.getBoundingClientRect();
             var pos = getComputedStyle(p).position;
-            var inRegion = r.height >= 25 && r.height <= 130 && r.top >= vh * 0.5 && r.bottom <= vh * 0.97 && r.width < vw * 0.95;
-            if (pos === 'fixed') {
-              if (inRegion && !isTabBar(p.textContent || '')) add(p);
+            if (pos === 'fixed' || pos === 'sticky') {
+              var r = p.getBoundingClientRect();
+              if (inBottom(r) && !isTabBar(p.textContent || '')) add(p);
               break;
             }
-            if (inRegion && pos === 'absolute') {
-              var hasControl = p.querySelector('button, svg, img') !== null;
-              var txt = (p.textContent || '').trim();
-              if ((hasControl || txt === 'AI') && !isTabBar(txt)) { add(p); break; }
+            if (pos === 'absolute') {
+              var r2 = p.getBoundingClientRect();
+              if (inBottom(r2)) {
+                var hasControl = p.querySelector('button, svg, img') !== null;
+                var txt = (p.textContent || '').trim();
+                if ((hasControl || txt === 'AI') && !isTabBar(txt)) { add(p); break; }
+              }
             }
             p = p.parentElement;
           }
         }
       }
-      // 二、按文字 “AI” 单独找 AI 按钮。
+      // 二、按文字 “AI” 单独找 AI 按钮（XPath 兜底）。
       var ai = document.evaluate("//*[normalize-space(text())='AI']", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
       for (var m = 0; ai && m < ai.snapshotLength; m++) {
         var q = ai.snapshotItem(m);
         for (var n = 0; n < 5 && q && q !== document.body; n++) {
-          var rb = q.getBoundingClientRect();
-          if (rb.height >= 25 && rb.height <= 130 && rb.width <= 200 && rb.top >= vh * 0.5 && rb.bottom <= vh * 0.97) {
+          var rb2 = q.getBoundingClientRect();
+          if (inBottom(rb2) && rb2.width <= 200) {
             add(q);
             break;
           }
@@ -169,6 +190,9 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
+        // 网页顶部不要再加一次安全区内边距：网页框已经在状态栏下面了，
+        // 再加一次会让顶栏下面多出一大块空白。
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         // 默认手机版 UA（不设置 customUserAgent）；没登录时再自动切电脑版扫码登录。
         loadDocument()
         // 登录框是点出来的，不会触发页面加载完成，所以轮询查登录状态。
