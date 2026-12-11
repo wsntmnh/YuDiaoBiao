@@ -1,11 +1,19 @@
 import SwiftUI
 import UIKit
+import Vision
 import WebKit
 
 /// 荣威预调表：内嵌 WKWebView 打开腾讯文档表格，登录在本 App 里完成。
-/// 微信登录是扫码页（open.weixin.qq.com）：提示卡片里可以直接把
-/// 二维码保存到相册，再到微信「扫一扫」→ 相册里选它登录，
-/// 同一台手机也能完成登录，不用再找另一台手机扫屏幕。
+///
+/// 微信登录的关键点（2026-12-11 实测）：
+/// - 登录框里的二维码不是主页面跳转，而是内嵌在 iframe 里
+///   （open.weixin.qq.com），主页面地址一直是 docs.qq.com，
+///   所以不能靠主页面地址判断扫码页，要轮询查 iframe。
+/// - iframe 是跨域的，主页面 JS 够不着里面的二维码图片，
+///   保存二维码改成：给网页截图，用 Vision 找二维码、裁出来再存相册。
+/// - 扫码页会尝试用 weixin:// 跳到微信 App，跳出去授权完就
+///   直接在微信里打开文档，回不来；所以 weixin:// 一律在网页里拦下，
+///   登录全程留在本 App。
 let documentURL = URL(string: "https://docs.qq.com/sheet/DTnZTUGhXdHpzS01x?tab=BB08J2")!
 
 final class WebViewModel: NSObject, ObservableObject {
@@ -17,6 +25,7 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var showWeChatTip = false
     @Published var qrSaveMessage: String?
     private var tipDismissed = false
+    private var qrPollTimer: Timer?
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -27,6 +36,14 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         loadDocument()
+        // 登录框是点出来的，不会触发页面加载完成，所以轮询查扫码 iframe。
+        qrPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.checkForWeChatQR()
+        }
+    }
+
+    deinit {
+        qrPollTimer?.invalidate()
     }
 
     func loadDocument() {
@@ -45,39 +62,62 @@ final class WebViewModel: NSObject, ObservableObject {
         showWeChatTip = false
     }
 
-    /// 把微信扫码页上的二维码取出来保存到相册。
-    /// JS 把同源的二维码 <img> 画到 canvas 上再转 base64，
-    /// 不走网络重新下载，拿到的就是当前页面上这张码。
+    /// 查登录框里有没有微信扫码 iframe，有就弹出提示卡片。
+    private func checkForWeChatQR() {
+        guard !showWeChatTip, !tipDismissed else { return }
+        webView.evaluateJavaScript("!!document.querySelector('iframe[src*=\"open.weixin.qq.com\"]')") { [weak self] result, _ in
+            if result as? Bool == true {
+                self?.showWeChatTip = true
+            }
+        }
+    }
+
+    /// 把屏幕上的微信登录二维码保存到相册。
+    /// 网页截图 → Vision 找二维码 → 按位置裁出来 → 存相册。
     func saveWeChatQRCode() {
         qrSaveMessage = nil
-        let js = """
-        (function () {
-          var img = document.querySelector('img.qrcode')
-            || document.querySelector('img[src*="qrcode"]')
-            || document.querySelector('img');
-          if (!img || !img.complete || !img.naturalWidth) return '';
-          var c = document.createElement('canvas');
-          c.width = img.naturalWidth; c.height = img.naturalHeight;
-          var x = c.getContext('2d');
-          x.fillStyle = '#FFFFFF'; x.fillRect(0, 0, c.width, c.height);
-          x.drawImage(img, 0, 0);
-          return c.toDataURL('image/png');
-        })()
-        """
-        webView.evaluateJavaScript(js) { [weak self] result, _ in
+        webView.takeSnapshot(with: nil) { [weak self] image, _ in
             guard let self else { return }
-            guard let dataURL = result as? String,
-                  let range = dataURL.range(of: "base64,"),
-                  let data = Data(base64Encoded: String(dataURL[range.upperBound...])),
-                  let image = UIImage(data: data) else {
-                DispatchQueue.main.async {
-                    self.qrSaveMessage = "没取到二维码，等页面加载完再试一次"
-                }
+            guard let image, let cgImage = image.cgImage else {
+                DispatchQueue.main.async { self.qrSaveMessage = "截图失败，再试一次" }
                 return
             }
-            UIImageWriteToSavedPhotosAlbum(
-                image, self,
-                #selector(image(_:didFinishSavingWithError:contextInfo:)), nil)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let request = VNDetectBarcodesRequest()
+                request.symbologies = [.qr]
+                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                do {
+                    try handler.perform([request])
+                } catch {
+                    DispatchQueue.main.async { self.qrSaveMessage = "没取到二维码，等页面加载完再试一次" }
+                    return
+                }
+                guard let code = request.results?.first as? VNBarcodeObservation else {
+                    DispatchQueue.main.async { self.qrSaveMessage = "没取到二维码，等页面加载完再试一次" }
+                    return
+                }
+                let width = CGFloat(cgImage.width)
+                let height = CGFloat(cgImage.height)
+                let box = code.boundingBox
+                var rect = CGRect(
+                    x: box.minX * width,
+                    y: (1 - box.maxY) * height,
+                    width: box.width * width,
+                    height: box.height * height)
+                let margin = max(rect.width, rect.height) * 0.08
+                rect = rect.insetBy(dx: -margin, dy: -margin)
+                    .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+                guard let cropped = cgImage.cropping(to: rect) else {
+                    DispatchQueue.main.async { self.qrSaveMessage = "没取到二维码，等页面加载完再试一次" }
+                    return
+                }
+                let qrImage = UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
+                DispatchQueue.main.async {
+                    UIImageWriteToSavedPhotosAlbum(
+                        qrImage, self,
+                        #selector(self.image(_:didFinishSavingWithError:contextInfo:)), nil)
+                }
+            }
         }
     }
 
@@ -97,9 +137,7 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
         isLoading = false
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
-        if webView.url?.host == "open.weixin.qq.com", !tipDismissed {
-            showWeChatTip = true
-        }
+        checkForWeChatQR()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -116,7 +154,13 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { decisionHandler(.allow); return }
-        if let scheme = url.scheme, ["weixin", "mqq", "mqqapi"].contains(scheme) {
+        if url.scheme == "weixin" {
+            // 微信登录不要跳出 App：跳出去授权完会在微信里打开文档，回不来。
+            // 拦下后扫码页还留在网页里，扫码或保存二维码都能继续登录。
+            decisionHandler(.cancel)
+            return
+        }
+        if let scheme = url.scheme, ["mqq", "mqqapi"].contains(scheme) {
             UIApplication.shared.open(url)
             decisionHandler(.cancel)
             return
@@ -131,7 +175,8 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let url = navigationAction.request.url else { return nil }
-        if let scheme = url.scheme, ["weixin", "mqq", "mqqapi"].contains(scheme) {
+        if url.scheme == "weixin" { return nil }
+        if let scheme = url.scheme, ["mqq", "mqqapi"].contains(scheme) {
             UIApplication.shared.open(url)
             return nil
         }
@@ -220,7 +265,7 @@ struct ContentView: View {
                     Image(systemName: "xmark")
                 }
             }
-            Text("这页是微信扫码登录：用另一台手机的微信扫屏幕上的二维码；或点下面把二维码保存到相册，再到微信「扫一扫」→ 相册里选它。扫完会自动进入文档。")
+            Text("这页是微信扫码登录：用另一台手机的微信扫屏幕上的二维码；或点下面把二维码保存到相册，再到微信「扫一扫」→ 相册里选它。扫完会自动进入文档，全程不用离开本 App。")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
             HStack(spacing: 12) {
