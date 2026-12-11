@@ -183,10 +183,11 @@ let chromeScript = """
   window.__ydbCollapseTopHeader = function () {
     try {
       if (!document.body || document.body.scrollHeight < 100) return;
+      // 只按 id 收横幅，不再用 XPath 找那行字——XPath 全文档
+      // 扫一遍很重，每秒跑一次可能拖垮页面渲染；横幅里本来
+      // 就包着那行字，收横幅就够了。
       var banner = document.getElementById('promotion-top-banner');
       if (banner) banner.style.display = window.__ydbTopHidden ? 'none' : '';
-      var el = window.__ydbFindTextEl('APP内打开');
-      if (el) el.style.display = window.__ydbTopHidden ? 'none' : '';
     } catch (e) {}
   };
 
@@ -355,20 +356,26 @@ let chromeScript = """
     // 页面还没铺开时先不动——加载中容器的尺寸会变，认法可能
     // 把大容器认成底部按钮，藏掉就整页变白。
     if (!document.body || document.body.scrollHeight < 100) return;
-    // 每次都重新找一遍，再和以前藏过的合并：新冒出来的按钮能藏掉，
-    // 以前藏过的点“显示”时也能找回来。
+    // 轻量收法：直接按类名找底部那排工具条的容器（1.2.3 诊断
+    // 量过：div.action-button-group_action-button-group_，
+    // 440x68，AI 按钮和 5 个图标都在它里面），一次 querySelector
+    // 就够了。不再每秒跑 elementFromPoint 采样和全文档 div 扫
+    // 描——那套重认法每秒逼页面反复排版，可能是白页的真凶。
+    // 认法函数 __ydbFindBottomBars 只留给点版本号时的诊断用。
     var cached = window.__ydbBottomBars || [];
-    var fresh = window.__ydbFindBottomBars();
-    var all = cached.slice();
-    for (var i = 0; i < fresh.length; i++) {
-      if (all.indexOf(fresh[i]) === -1) all.push(fresh[i]);
+    var grps = [];
+    try {
+      grps = document.querySelectorAll('[class*="action-button-group_"]');
+    } catch (e) {}
+    for (var gi = 0; gi < grps.length; gi++) {
+      if (cached.indexOf(grps[gi]) === -1) cached.push(grps[gi]);
     }
-    all = all.filter(function (el) { return document.contains(el); });
+    cached = cached.filter(function (el) { return document.contains(el); });
     // 只藏小东西（高 <= 100），大容器一律不碰，免得收错整页。
-    all = all.filter(function (el) { return el.getBoundingClientRect().height <= 100; });
-    window.__ydbBottomBars = all;
-    for (var j = 0; j < all.length; j++) {
-      all[j].style.display = window.__ydbBottomHidden ? 'none' : '';
+    cached = cached.filter(function (el) { return el.getBoundingClientRect().height <= 100; });
+    window.__ydbBottomBars = cached;
+    for (var j = 0; j < cached.length; j++) {
+      cached[j].style.display = window.__ydbBottomHidden ? 'none' : '';
     }
     // 也做到 iframe 里一份。
     window.__ydbPropagate('__ydbApplyBottomHidden');
