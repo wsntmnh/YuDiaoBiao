@@ -455,13 +455,25 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var mobileTopOffset: CGFloat = {
         UserDefaults.standard.object(forKey: "ydb_mobile_top_offset") != nil
             ? CGFloat(UserDefaults.standard.double(forKey: "ydb_mobile_top_offset")) : -55
-    }()
+    }() {
+        didSet { UserDefaults.standard.set(mobileTopOffset, forKey: "ydb_mobile_top_offset") }
+    }
     @Published var desktopTopOffset: CGFloat = {
         UserDefaults.standard.object(forKey: "ydb_desktop_top_offset") != nil
             ? CGFloat(UserDefaults.standard.double(forKey: "ydb_desktop_top_offset")) : -15
-    }()
+    }() {
+        didSet { UserDefaults.standard.set(desktopTopOffset, forKey: "ydb_desktop_top_offset") }
+    }
     /// 当前模式的顶部上移量（负数是往上贴）。
     var currentTopOffset: CGFloat { useDesktopUA ? desktopTopOffset : mobileTopOffset }
+    /// 顶部微调：每次 5pt，夹在 -80…0，只调指定的模式。
+    func adjustTopOffset(by delta: CGFloat, forDesktop: Bool) {
+        if forDesktop {
+            desktopTopOffset = min(0, max(-80, desktopTopOffset + delta))
+        } else {
+            mobileTopOffset = min(0, max(-80, mobileTopOffset + delta))
+        }
+    }
     // 常用字：反复要填的字（比如人名），存在手机里；点一个
     // 设成当前要粘的，双击表格格子就把这个粘进编辑框。
     @Published var commonPhrases: [String] = UserDefaults.standard.stringArray(forKey: "ydb_common_phrases") ?? [] {
@@ -473,7 +485,7 @@ final class WebViewModel: NSObject, ObservableObject {
             else { UserDefaults.standard.removeObject(forKey: "ydb_current_phrase") }
         }
     }
-    @Published var showCommonPhrases = false
+    @Published var showSettings = false
     /// 新建一个常用字：去重、去空白，建好就设成当前要粘的那个。
     func addCommonPhrase(_ phrase: String) {
         let p = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -493,7 +505,7 @@ final class WebViewModel: NSObject, ObservableObject {
         currentPhrase = phrase
     }
     /// 手动粘贴：点底栏“粘贴”按钮，把当前常用字插进编辑框。
-    /// 还没建常用字就打开常用字页去建一个。
+    /// 还没建常用字就打开设置页去建一个。
     /// 按钮连点也不怕：1 秒内只粘一次，上一次还没粘完
     /// （3 次重试还没跑完）也不再开一次。
     private var lastPasteRequest = Date.distantPast
@@ -504,7 +516,7 @@ final class WebViewModel: NSObject, ObservableObject {
         if pasteInProgress { return }
         lastPasteRequest = now
         guard let phrase = currentPhrase, !phrase.isEmpty else {
-            showCommonPhrases = true
+            showSettings = true
             return
         }
         pasteInProgress = true
@@ -861,25 +873,45 @@ struct DocWebView: UIViewRepresentable {
 /// 常用字：反复要填的字（比如人名）。上面输入框里打字点“新建”
 /// 加一个；点列表里一个就设成当前要粘的（打勾那个），双击表格
 /// 格子就把这个粘进编辑框；左滑可以删。
-struct CommonPhrasesView: View {
+struct SettingsView: View {
     @ObservedObject var model: WebViewModel
     @State private var newPhrase = ""
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                HStack {
-                    TextField("输入常用字，比如名字", text: $newPhrase)
-                        .textFieldStyle(.roundedBorder)
-                    Button("新建") {
-                        model.addCommonPhrase(newPhrase)
-                        newPhrase = ""
+            List {
+                Section("顶部微调") {
+                    HStack {
+                        Text("手机版顶部")
+                        Spacer()
+                        Button("－") { model.adjustTopOffset(by: -5, forDesktop: false) }
+                        Text("\(Int(model.mobileTopOffset))")
+                            .frame(minWidth: 44)
+                        Button("＋") { model.adjustTopOffset(by: 5, forDesktop: false) }
                     }
-                    .disabled(newPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    HStack {
+                        Text("电脑版顶部")
+                        Spacer()
+                        Button("－") { model.adjustTopOffset(by: -5, forDesktop: true) }
+                        Text("\(Int(model.desktopTopOffset))")
+                            .frame(minWidth: 44)
+                        Button("＋") { model.adjustTopOffset(by: 5, forDesktop: true) }
+                    }
+                    Text("负数是往上贴，每次调 5pt，调完马上生效，存在手机里。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                 }
-                .padding()
-                List {
+                Section("常用字") {
+                    HStack {
+                        TextField("输入常用字，比如名字", text: $newPhrase)
+                            .textFieldStyle(.roundedBorder)
+                        Button("新建") {
+                            model.addCommonPhrase(newPhrase)
+                            newPhrase = ""
+                        }
+                        .disabled(newPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                     ForEach(model.commonPhrases, id: \.self) { phrase in
                         HStack {
                             Text(phrase)
@@ -892,21 +924,19 @@ struct CommonPhrasesView: View {
                         .contentShape(Rectangle())
                         .onTapGesture {
                             model.selectCommonPhrase(phrase)
-                            dismiss()
                         }
                     }
                     .onDelete { model.deleteCommonPhrase(at: $0) }
+                    Text("点一个设成要粘的，左滑可以删。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
                 }
-                Text("点一个设成要粘的，双击表格格子就把这个粘进去。")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-                    .padding()
             }
-            .navigationTitle("常用字")
+            .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
                 }
             }
         }
@@ -1010,8 +1040,8 @@ struct ContentView: View {
         } message: {
             Text(model.pasteDiagnose ?? "")
         }
-        .sheet(isPresented: $model.showCommonPhrases) {
-            CommonPhrasesView(model: model)
+        .sheet(isPresented: $model.showSettings) {
+            SettingsView(model: model)
         }
     }
 
@@ -1047,8 +1077,8 @@ struct ContentView: View {
             ShareLink(item: documentURL) {
                 Image(systemName: "square.and.arrow.up")
             }
-            Button("常用字") { model.showCommonPhrases = true }
             Button("粘贴") { model.pasteCurrentPhrase() }
+            Button("设置") { model.showSettings = true }
             Button("隐藏") { model.setBarsVisible(false) }
             Text(appVersion)
                 .font(.caption2)
