@@ -530,9 +530,12 @@ final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
         attemptInsert(phrase, attempt: 1)
     }
     /// 网页发来的双击消息（ydbPaste），收到就去粘常用字。
+    /// 消息回调不保证在主线程，包一层 main 再去改界面状态。
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "ydbPaste" {
-            pasteCurrentPhrase()
+            DispatchQueue.main.async { [weak self] in
+                self?.pasteCurrentPhrase()
+            }
         }
     }
     /// 第 1 次等 0.6 秒让编辑框出来，之后每次再等 0.6 秒，最多试 3 次。
@@ -554,6 +557,7 @@ final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
               let jsText = String(data: data, encoding: .utf8) else { return }
         let js = """
         (function(){
+          try {
           var text = \(jsText);
           function setInputValue(el, val) {
             try {
@@ -627,17 +631,24 @@ final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
           }
           var total = document.querySelectorAll('input, textarea, [contenteditable]').length;
           return 'fail ae=' + desc(ae) + ' editables=' + total + ' tried=[' + tried.slice(0,5).join('|') + ']';
+          } catch (err) {
+            return 'fail js-error ' + (err && err.message ? err.message : err);
+          }
         })()
         """
         webView.evaluateJavaScript(js) { [weak self] result, _ in
-            guard let self = self else { return }
-            let s = result as? String ?? ""
-            if s.hasPrefix("ok:") { return }
-            if attempt < 3 {
-                self.attemptInsert(text, attempt: attempt + 1)
-            } else {
-                // 3 次都插不进去，弹诊断出来，截图发给我再调。
-                self.pasteDiagnose = "双击粘贴没粘上。\n要粘的字：" + text + "\n" + s
+            // evaluateJavaScript 的回调不保证在主线程，包一层 main
+            // 再去改 @Published 状态，不然可能闪退。
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                let s = result as? String ?? ""
+                if s.hasPrefix("ok:") { return }
+                if attempt < 3 {
+                    self.attemptInsert(text, attempt: attempt + 1)
+                } else {
+                    // 3 次都插不进去，弹诊断出来，截图发给我再调。
+                    self.pasteDiagnose = "双击粘贴没粘上。\n要粘的字：" + text + "\n" + s
+                }
             }
         }
     }
@@ -1064,6 +1075,7 @@ struct ContentView: View {
                 Image(systemName: "square.and.arrow.up")
             }
             Button("常用字") { model.showCommonPhrases = true }
+            Button("粘贴") { model.pasteCurrentPhrase() }
             Button("隐藏") { model.setBarsVisible(false) }
             Text(appVersion)
                 .font(.caption2)
