@@ -25,6 +25,9 @@ import WebKit
 /// 底部的浮动按钮（AI 按钮、编辑工具条）也跟着一起藏 / 一起出来，
 /// 用注入的 JS 找到再隐藏；底部的表格切换栏（发运 / 移库…）不动。
 /// 网页顶部留出状态栏的位置，顶栏不会被刘海 / 灵动岛盖住。
+/// 注意：不用 NavigationStack。导航栏即使隐藏也会占掉一块地方，
+/// 让网页顶栏上面多出一大块空白；顶栏和底栏直接用 SwiftUI 写，
+/// 显示 / 隐藏自己控制。
 let documentURL = URL(string: "https://docs.qq.com/sheet/DTnZTUGhXdHpzS01x?tab=BB08J2")!
 
 /// 电脑版 Safari UA：让腾讯给电脑版页面，登录框里才有扫码二维码。
@@ -426,7 +429,10 @@ struct ContentView: View {
     @StateObject private var model = WebViewModel()
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            if model.barsVisible {
+                titleBar
+            }
             ZStack {
                 DocWebView(model: model)
                     .ignoresSafeArea(edges: .bottom)
@@ -482,37 +488,53 @@ struct ContentView: View {
                     .padding(.horizontal, 24)
                 }
             }
-            .toolbar(model.barsVisible ? .visible : .hidden, for: .navigationBar)
-            .toolbar(model.barsVisible ? .visible : .hidden, for: .bottomBar)
-            .toolbar {
-                ToolbarItemGroup(placement: .bottomBar) {
-                    Button { model.webView.goBack() } label: {
-                        Image(systemName: "chevron.left")
-                    }
-                    .disabled(!model.canGoBack)
-                    Button { model.webView.goForward() } label: {
-                        Image(systemName: "chevron.right")
-                    }
-                    .disabled(!model.canGoForward)
-                    Spacer()
-                    Button { model.toggleUserAgent() } label: {
-                        Text(model.useDesktopUA ? "手机版" : "电脑版")
-                    }
-                    Button { model.reload() } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    ShareLink(item: documentURL) {
-                        Image(systemName: "square.and.arrow.up")
-                    }
-                    Button("隐藏") { model.setBarsVisible(false) }
-                    Text(appVersion)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
+            if model.barsVisible {
+                bottomToolbar
             }
-            .navigationTitle("荣威预调表")
-            .navigationBarTitleDisplayMode(.inline)
         }
+    }
+
+    private var titleBar: some View {
+        HStack {
+            Spacer()
+            Text("荣威预调表")
+                .font(.headline)
+            Spacer()
+        }
+        .frame(height: 44)
+        .background(.ultraThinMaterial)
+        .overlay(Divider(), alignment: .bottom)
+    }
+
+    private var bottomToolbar: some View {
+        HStack {
+            Button { model.webView.goBack() } label: {
+                Image(systemName: "chevron.left")
+            }
+            .disabled(!model.canGoBack)
+            Button { model.webView.goForward() } label: {
+                Image(systemName: "chevron.right")
+            }
+            .disabled(!model.canGoForward)
+            Spacer()
+            Button { model.toggleUserAgent() } label: {
+                Text(model.useDesktopUA ? "手机版" : "电脑版")
+            }
+            Button { model.reload() } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            ShareLink(item: documentURL) {
+                Image(systemName: "square.and.arrow.up")
+            }
+            Button("隐藏") { model.setBarsVisible(false) }
+            Text(appVersion)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .background(.ultraThinMaterial)
+        .overlay(Divider(), alignment: .top)
     }
 
     private var appVersion: String {
