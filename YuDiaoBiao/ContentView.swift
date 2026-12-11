@@ -460,6 +460,91 @@ final class WebViewModel: NSObject, ObservableObject {
     }()
     /// 当前模式的顶部上移量（负数是往上贴）。
     var currentTopOffset: CGFloat { useDesktopUA ? desktopTopOffset : mobileTopOffset }
+    // 常用字：反复要填的字（比如人名），存在手机里；点一个
+    // 设成当前要粘的，双击表格格子就把这个粘进编辑框。
+    @Published var commonPhrases: [String] = UserDefaults.standard.stringArray(forKey: "ydb_common_phrases") ?? [] {
+        didSet { UserDefaults.standard.set(commonPhrases, forKey: "ydb_common_phrases") }
+    }
+    @Published var currentPhrase: String? = UserDefaults.standard.string(forKey: "ydb_current_phrase") {
+        didSet {
+            if let p = currentPhrase { UserDefaults.standard.set(p, forKey: "ydb_current_phrase") }
+            else { UserDefaults.standard.removeObject(forKey: "ydb_current_phrase") }
+        }
+    }
+    @Published var showCommonPhrases = false
+    /// 新建一个常用字：去重、去空白，建好就设成当前要粘的那个，
+    /// 也顺手放进剪贴板（万一自动粘不上，可以长按手动粘）。
+    func addCommonPhrase(_ phrase: String) {
+        let p = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !p.isEmpty else { return }
+        if !commonPhrases.contains(p) { commonPhrases.append(p) }
+        currentPhrase = p
+        UIPasteboard.general.string = p
+    }
+    func deleteCommonPhrase(at offsets: IndexSet) {
+        let removed = offsets.map { commonPhrases[$0] }
+        commonPhrases.remove(atOffsets: offsets)
+        if let cur = currentPhrase, removed.contains(cur) {
+            currentPhrase = commonPhrases.first
+        }
+    }
+    /// 点一个常用字：设成当前要粘的，也放进剪贴板。
+    func selectCommonPhrase(_ phrase: String) {
+        currentPhrase = phrase
+        UIPasteboard.general.string = phrase
+    }
+    /// 双击格子：等表格自己进编辑模式，编辑框出来后再把
+    /// 当前常用字插进去。还没建常用字就打开常用字页去建一个。
+    func pasteCurrentPhrase() {
+        guard let phrase = currentPhrase, !phrase.isEmpty else {
+            showCommonPhrases = true
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.insertTextIntoEditor(phrase, retry: true)
+        }
+    }
+    private func insertTextIntoEditor(_ text: String, retry: Bool) {
+        guard let data = try? JSONSerialization.data(withJSONObject: text, options: []),
+              let jsText = String(data: data, encoding: .utf8) else { return }
+        let js = """
+        (function(){
+          var text = \(jsText);
+          var el = document.activeElement;
+          if (!el) return 'no-focus';
+          var tag = (el.tagName || '').toUpperCase();
+          if (tag === 'INPUT' || tag === 'TEXTAREA') {
+            try {
+              var s = el.selectionStart == null ? el.value.length : el.selectionStart;
+              var e = el.selectionEnd == null ? el.value.length : el.selectionEnd;
+              el.setRangeText(text, s, e, 'end');
+            } catch (err) {
+              el.value = (el.value || '') + text;
+            }
+            el.dispatchEvent(new Event('input', {bubbles:true}));
+            el.dispatchEvent(new Event('change', {bubbles:true}));
+            return 'input';
+          }
+          if (el.isContentEditable) {
+            document.execCommand('insertText', false, text);
+            return 'editable';
+          }
+          try { if (document.execCommand('insertText', false, text)) return 'exec'; } catch (err) {}
+          return 'no-editable';
+        })()
+        """
+        webView.evaluateJavaScript(js) { [weak self] result, _ in
+            if retry, let s = result as? String, (s == "no-focus" || s == "no-editable") {
+                // 编辑框还没出来，再等一下重试一次。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    self?.insertTextIntoEditor(text, retry: false)
+                }
+            }
+        }
+    }
+    @objc private func handleDoubleTap() {
+        pasteCurrentPhrase()
+    }
     private var tipDismissed = false
     private var qrPollTimer: Timer?
 
@@ -473,6 +558,11 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
+        // 双击格子粘常用字：不拦住这次触摸，表格自己还能进编辑模式。
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.cancelsTouchesInView = false
+        webView.addGestureRecognizer(doubleTap)
         // 网页顶部不要再加一次安全区内边距：网页框已经在状态栏下面了，
         // 再加一次会让顶栏下面多出一大块空白。
         webView.scrollView.contentInsetAdjustmentBehavior = .never
@@ -690,6 +780,61 @@ struct DocWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
+/// 常用字：反复要填的字（比如人名）。上面输入框里打字点“新建”
+/// 加一个；点列表里一个就设成当前要粘的（打勾那个），双击表格
+/// 格子就把这个粘进编辑框；左滑可以删。
+struct CommonPhrasesView: View {
+    @ObservedObject var model: WebViewModel
+    @State private var newPhrase = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack {
+                    TextField("输入常用字，比如名字", text: $newPhrase)
+                        .textFieldStyle(.roundedBorder)
+                    Button("新建") {
+                        model.addCommonPhrase(newPhrase)
+                        newPhrase = ""
+                    }
+                    .disabled(newPhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding()
+                List {
+                    ForEach(model.commonPhrases, id: \.self) { phrase in
+                        HStack {
+                            Text(phrase)
+                            Spacer()
+                            if phrase == model.currentPhrase {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(.accentColor)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            model.selectCommonPhrase(phrase)
+                            dismiss()
+                        }
+                    }
+                    .onDelete { model.deleteCommonPhrase(at: $0) }
+                }
+                Text("点一个设成要粘的，双击表格格子就把这个粘进去。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .padding()
+            }
+            .navigationTitle("常用字")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 struct ContentView: View {
     @StateObject private var model = WebViewModel()
     @State private var showDiagnose = false
@@ -779,6 +924,9 @@ struct ContentView: View {
         } message: {
             Text(diagnoseText)
         }
+        .sheet(isPresented: $model.showCommonPhrases) {
+            CommonPhrasesView(model: model)
+        }
     }
 
     private var titleBar: some View {
@@ -813,6 +961,7 @@ struct ContentView: View {
             ShareLink(item: documentURL) {
                 Image(systemName: "square.and.arrow.up")
             }
+            Button("常用字") { model.showCommonPhrases = true }
             Button("隐藏") { model.setBarsVisible(false) }
             Text(appVersion)
                 .font(.caption2)
