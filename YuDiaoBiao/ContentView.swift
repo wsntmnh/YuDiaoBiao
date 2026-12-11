@@ -413,16 +413,8 @@ let chromeScript = """
     window.__ydbApplyBottomHidden();
     window.__ydbPropagate('__ydbSetBottomHidden', !!h);
   };
-  // 双击格子粘常用字：只听网页自己的双击事件，收到就告诉
-  // App 去粘（App 那边 1 秒内只粘一次，不会粘两遍）。
-  // 不用触摸双击去猜：上下滑的时候手指一起一落也算两下，
-  // 会误触发粘贴，滑着滑着就闪退。也不用 App 的手势去拦
-  // 双击：1.3.9 那样会闪退。
-  try {
-    document.addEventListener('dblclick', function () {
-      try { window.webkit.messageHandlers.ydbPaste.postMessage('tap'); } catch (e) {}
-    });
-  } catch (e) {}
+  // 自动粘贴已取消（1.4.3）：双击不再自动粘常用字，改成
+  // 手动点底栏“粘贴”按钮去粘。这里不再监听双击。
   // 这一帧自己先藏一次，再每 3 秒补一次，免得只靠主页面定时器
   // （跨域 iframe 收不到主页面那份）。能读到顶层窗口的状态
   // 就跟它走（同源 iframe 点“显示”也能回来），读不到就用
@@ -447,7 +439,7 @@ let chromeScript = """
 })();
 """
 
-final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
+final class WebViewModel: NSObject, ObservableObject {
     let webView: WKWebView
     @Published var isLoading = true
     @Published var errorMessage: String?
@@ -500,10 +492,10 @@ final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
     func selectCommonPhrase(_ phrase: String) {
         currentPhrase = phrase
     }
-    /// 网页里双击格子：等表格自己进编辑模式，编辑框出来后再把
-    /// 当前常用字插进去。还没建常用字就打开常用字页去建一个。
-    /// 网页双击可能一次报上来两回，1 秒内只粘一次；上一次
-    /// 还没粘完（3 次重试还没跑完）也不再开一次。
+    /// 手动粘贴：点底栏“粘贴”按钮，把当前常用字插进编辑框。
+    /// 还没建常用字就打开常用字页去建一个。
+    /// 按钮连点也不怕：1 秒内只粘一次，上一次还没粘完
+    /// （3 次重试还没跑完）也不再开一次。
     private var lastPasteRequest = Date.distantPast
     private var pasteInProgress = false
     func pasteCurrentPhrase() {
@@ -518,22 +510,13 @@ final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
         pasteInProgress = true
         attemptInsert(phrase, attempt: 1)
     }
-    /// 网页发来的双击消息（ydbPaste），收到就去粘常用字。
-    /// 消息回调不保证在主线程，包一层 main 再去改界面状态。
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.name == "ydbPaste" {
-            DispatchQueue.main.async { [weak self] in
-                self?.pasteCurrentPhrase()
-            }
-        }
-    }
     /// 第 1 次等 0.6 秒让编辑框出来，之后每次再等 0.6 秒，最多试 3 次。
     private func attemptInsert(_ text: String, attempt: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             self?.insertTextIntoEditor(text, attempt: attempt)
         }
     }
-    /// 双击粘贴失败的诊断（弹出来给用户截图发我）。
+    /// 粘贴失败的诊断（弹出来给用户截图发我）。
     @Published var pasteDiagnose: String?
     /// 把常用字插进编辑框，再确认保存（回车 + 失焦），让格子
     /// 真正存下这个值。编辑框不只看当前焦点：焦点元素先试，
@@ -640,7 +623,7 @@ final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
                 } else {
                     // 3 次都插不进去，弹诊断出来，截图发给我再调。
                     self.pasteInProgress = false
-                    self.pasteDiagnose = "双击粘贴没粘上。\n要粘的字：" + text + "\n" + s
+                    self.pasteDiagnose = "粘贴没粘上。\n要粘的字：" + text + "\n" + s
                 }
             }
         }
@@ -658,9 +641,6 @@ final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
-        // 网页里双击格子会发 ydbPaste 消息过来（见 chromeScript
-        // 里 dblclick 监听），App 收到就去粘常用字。
-        webView.configuration.userContentController.add(self, name: "ydbPaste")
         // 网页顶部不要再加一次安全区内边距：网页框已经在状态栏下面了，
         // 再加一次会让顶栏下面多出一大块空白。
         webView.scrollView.contentInsetAdjustmentBehavior = .never
@@ -1022,7 +1002,7 @@ struct ContentView: View {
         } message: {
             Text(diagnoseText)
         }
-        .alert("双击粘贴没粘上", isPresented: Binding(
+        .alert("粘贴没粘上", isPresented: Binding(
             get: { model.pasteDiagnose != nil },
             set: { if !$0 { model.pasteDiagnose = nil } }
         )) {
