@@ -48,6 +48,33 @@ struct ContentView: View {
                     .shadow(radius: 8)
                     .padding(.horizontal, 32)
                 }
+
+                // 微信扫码登录页的提示：网页版微信登录是扫码，不是跳微信 App。
+                if model.showWeChatQRHelp && !model.qrHelpDismissed {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Image(systemName: "qrcode.viewfinder")
+                                .foregroundColor(.green)
+                            Text("微信登录请扫码")
+                                .font(.system(size: 15, weight: .semibold))
+                            Spacer()
+                            Button(action: { model.qrHelpDismissed = true }) {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        Text("用另一台手机的微信扫屏幕上的二维码；或长按二维码保存到相册，再到微信“扫一扫”里从相册选择。扫完这里会自动进入文档。")
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(14)
+                    .background(Color(.systemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .shadow(radius: 6)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
             }
             .navigationTitle("荣威预调表")
             .navigationBarTitleDisplayMode(.inline)
@@ -82,6 +109,9 @@ final class WebViewModel: ObservableObject {
     @Published var canGoBack = false
     @Published var canGoForward = false
     @Published var loadError: String?
+    /// 当前在微信扫码登录页（open.weixin.qq.com）时显示扫码提示；点过“知道了”后本次启动不再弹。
+    @Published var showWeChatQRHelp = false
+    var qrHelpDismissed = false
 
     func goBack() { webView?.goBack() }
     func goForward() { webView?.goForward() }
@@ -150,9 +180,16 @@ struct DocWebView: UIViewRepresentable {
             decisionHandler(.cancel)
         }
 
-        // target="_blank" 的链接（如登录页弹新窗口）在同一个网页里打开。
+        // target="_blank" 的链接（如登录页弹新窗口）在同一个网页里打开；
+        // 但 weixin://、mqq:// 这类 App 跳转地址网页打不开，要交给系统调起对应 App。
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if let url = navigationAction.request.url {
+            guard let url = navigationAction.request.url else { return nil }
+            let scheme = url.scheme?.lowercased() ?? ""
+            if scheme == "weixin" || scheme == "mqq" || scheme == "mqqapi" {
+                UIApplication.shared.open(url)
+                return nil
+            }
+            if scheme == "http" || scheme == "https" {
                 webView.load(URLRequest(url: url))
             }
             return nil
@@ -163,11 +200,15 @@ struct DocWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             model.isLoading = true
             model.loadError = nil
+            model.showWeChatQRHelp = false
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             model.isLoading = false
             model.refreshNavigationState()
+            // 微信扫码登录页（open.weixin.qq.com）：网页版微信登录是扫码，
+            // 不是跳微信 App，弹出提示告诉用户怎么扫。
+            model.showWeChatQRHelp = webView.url?.host == "open.weixin.qq.com"
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
