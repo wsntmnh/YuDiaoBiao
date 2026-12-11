@@ -44,13 +44,28 @@ let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWeb
 /// window.__ydbBottomHidden 里，Swift 每秒调一次 apply 补上。
 let chromeScript = """
 (function () {
+  // 找包含某段文字的最小元素（文字可能被拆到几个子元素里，
+  // contains(text(), ...) 认不到，用 contains(., ...) 再挑最小的）。
+  window.__ydbFindTextEl = function (txt) {
+    try {
+      var r = document.evaluate("//*[contains(., '" + txt + "')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      if (!r || r.snapshotLength === 0) return null;
+      var best = null, bestArea = Infinity;
+      for (var i = 0; i < r.snapshotLength; i++) {
+        var el = r.snapshotItem(i);
+        var b = el.getBoundingClientRect();
+        var area = b.width * b.height;
+        if (area > 0 && area < bestArea) { bestArea = area; best = el; }
+      }
+      return best;
+    } catch (e) { return null; }
+  };
   window.__ydbTopHidden = true;
   window.__ydbTopBar = null;
   window.__ydbFindTopBar = function () {
     try {
-      var r = document.evaluate("//*[contains(text(), 'APP内打开')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-      if (!r || r.snapshotLength === 0) return null;
-      var el = r.snapshotItem(0);
+      var el = window.__ydbFindTextEl('APP内打开');
+      if (!el) return null;
       var p = el;
       for (var k = 0; k < 6 && p; k++) {
         var b = p.getBoundingClientRect();
@@ -115,9 +130,8 @@ let chromeScript = """
   // 往上收到工具栏。只在手机版有这行字，电脑版找不到就不动。
   window.__ydbCollapseTopHeader = function () {
     try {
-      var r = document.evaluate("//*[contains(text(), 'APP内打开')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-      if (!r || r.snapshotLength === 0) return;
-      var el = r.snapshotItem(0);
+      var el = window.__ydbFindTextEl('APP内打开');
+      if (!el) return;
       var bar = null;
       var p = el;
       for (var k = 0; k < 6 && p; k++) {
@@ -235,6 +249,39 @@ let chromeScript = """
           q = q.parentElement;
         }
       }
+      // 四、兜底：密密地探底部 10% 的点，凡是没字（只有图标）或
+      // 是 “AI”、又小、又在底部、不是表格切换栏 / 行号 / 数据格
+      // 的，都当浮动按钮收掉。空的数据格是静止的、又没图标，
+      // 不会认到它。
+      var ys4 = [0.92, 0.95, 0.98];
+      var xs4 = [0.05, 0.15, 0.3, 0.5, 0.7, 0.85, 0.95];
+      for (var i4 = 0; i4 < ys4.length; i4++) {
+        for (var j4 = 0; j4 < xs4.length; j4++) {
+          var el4 = document.elementFromPoint(vw * xs4[j4], vh * ys4[i4]);
+          if (!el4) continue;
+          var p4 = el4;
+          for (var k4 = 0; k4 < 6 && p4 && p4 !== document.body; k4++) {
+            var r4 = p4.getBoundingClientRect();
+            if (r4.top >= vh * 0.85 && r4.height >= 20 && r4.height <= 150 && r4.width < vw * 0.98) {
+              var t4 = (p4.textContent || '').trim();
+              if (isTabBar(t4)) break;
+              if (/^\d+$/.test(t4)) break;
+              if (t4.length > 20) break;
+              var pos4 = getComputedStyle(p4).position;
+              var hasIcon4 = p4.querySelector('button, svg, img, [role="button"]') !== null;
+              if (t4 === '' || t4 === 'AI') {
+                if (pos4 === 'fixed' || pos4 === 'sticky' || pos4 === 'absolute' || hasIcon4 || t4 === 'AI') {
+                  add(p4);
+                  break;
+                }
+              } else {
+                break;
+              }
+            }
+            p4 = p4.parentElement;
+          }
+        }
+      }
       return seen;
     } catch (e) { return []; }
   };
@@ -260,6 +307,24 @@ let chromeScript = """
     window.__ydbApplyBottomHidden();
     window.__ydbPropagate('__ydbSetBottomHidden', !!h);
   };
+  // 这一帧自己先藏一次，再每秒补一次，免得只靠主页面定时器
+  // （跨域 iframe 收不到主页面那份）。能读到顶层窗口的状态
+  // 就跟它走（同源 iframe 点“显示”也能回来），读不到就用
+  // 自己的（默认藏起来）。
+  try {
+    window.__ydbApplyTopHidden();
+    window.__ydbApplyBottomHidden();
+    setInterval(function () {
+      try {
+        try {
+          if (typeof window.top.__ydbTopHidden === 'boolean') window.__ydbTopHidden = window.top.__ydbTopHidden;
+          if (typeof window.top.__ydbBottomHidden === 'boolean') window.__ydbBottomHidden = window.top.__ydbBottomHidden;
+        } catch (e) {}
+        window.__ydbApplyTopHidden();
+        window.__ydbApplyBottomHidden();
+      } catch (e) {}
+    }, 1000);
+  } catch (e) {}
 })();
 """
 
