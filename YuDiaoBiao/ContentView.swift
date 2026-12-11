@@ -472,14 +472,12 @@ final class WebViewModel: NSObject, ObservableObject {
         }
     }
     @Published var showCommonPhrases = false
-    /// 新建一个常用字：去重、去空白，建好就设成当前要粘的那个，
-    /// 也顺手放进剪贴板（万一自动粘不上，可以长按手动粘）。
+    /// 新建一个常用字：去重、去空白，建好就设成当前要粘的那个。
     func addCommonPhrase(_ phrase: String) {
         let p = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !p.isEmpty else { return }
         if !commonPhrases.contains(p) { commonPhrases.append(p) }
         currentPhrase = p
-        UIPasteboard.general.string = p
     }
     func deleteCommonPhrase(at offsets: IndexSet) {
         let removed = offsets.map { commonPhrases[$0] }
@@ -488,10 +486,9 @@ final class WebViewModel: NSObject, ObservableObject {
             currentPhrase = commonPhrases.first
         }
     }
-    /// 点一个常用字：设成当前要粘的，也放进剪贴板。
+    /// 点一个常用字：设成当前要粘的。
     func selectCommonPhrase(_ phrase: String) {
         currentPhrase = phrase
-        UIPasteboard.general.string = phrase
     }
     /// 双击格子：等表格自己进编辑模式，编辑框出来后再把
     /// 当前常用字插进去。还没建常用字就打开常用字页去建一个。
