@@ -136,6 +136,22 @@ let chromeScript = """
       var tel = null;
       try { tel = window.__ydbFindTextEl ? window.__ydbFindTextEl('APP内打开') : null; } catch (e) {}
       out.push('顶栏字: ' + (tel ? window.__ydbDescribe(tel) : '无'));
+      // 顶栏链：用 XPath 直接找“APP内打开”那行字（藏起来了也找
+      // 得到），报它往上三层祖先，看看顶栏那条到底是哪一层。
+      var chainTxt = '无';
+      try {
+        var xr = document.evaluate("//*[contains(text(), 'APP内打开')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+        if (xr && xr.snapshotLength > 0) {
+          var xel = xr.snapshotItem(0), parts = [];
+          var p = xel;
+          for (var ci = 0; ci < 4 && p && p !== document.body; ci++) {
+            parts.push(window.__ydbDescribe(p));
+            p = p.parentElement;
+          }
+          chainTxt = parts.join(' < ');
+        }
+      } catch (e) { chainTxt = '?'; }
+      out.push('顶栏链: ' + chainTxt);
       var bar = null;
       try { bar = window.__ydbFindTopBar ? window.__ydbFindTopBar() : null; } catch (e) {}
       out.push('顶栏行: ' + (bar ? ('找到，高 ' + Math.round(bar.getBoundingClientRect().height)) : '没找到'));
@@ -154,33 +170,18 @@ let chromeScript = """
     window.__ydbApplyTopHidden();
     window.__ydbPropagate('__ydbSetTopHidden', !!h);
   };
-  // 手机版顶栏区：从“APP内打开”那行往上逐层收掉只属于顶栏区的
-  // 祖先。1.1.9 的教训：不能边量边藏——藏掉一个，上面几层的
-  // 尺寸就塌成 0，高度/top 的守线全失效，会一路收到整页变白
-  // （1.1.9 切到手机版就是白页）。现在先把要收的祖先都找出
-  // 来（这时页面还没动，量到的尺寸是准的），再一次性藏掉。
-  // 守住三条线就停：表格切换栏、按钮太多像工具栏、个头太大
-  // 或太靠下，绝不收到工具栏和表格。
+  // 手机版顶栏区：1.2.0 还是白页——诊断说页面高 0、“顶栏字”
+  // 无、底部命中是 html 0x0@0，说明整页都被收掉了。收祖先
+  // 这条路太险：页面没加载完时守线看不到“发运/移库”，根容
+  // 器看着又小又没按钮，一收就把整页收掉，而且收掉之后诊
+  // 断也量不到东西了。现在只藏“APP内打开”这行字本身，一
+  // 个小元素，绝不可能把整页变白；顶栏那条空壳先留着，等诊
+  // 断把结构报上来再决定收哪一层。
   window.__ydbCollapseTopHeader = function () {
     try {
       var el = window.__ydbFindTextEl('APP内打开');
       if (!el) return;
-      var toHide = [];
-      var cur = el.parentElement;
-      for (var k = 0; k < 6 && cur && cur !== document.body; k++) {
-        var t = cur.textContent || '';
-        if (t.indexOf('发运') !== -1 || t.indexOf('移库') !== -1) break;
-        var btns = cur.querySelectorAll('button, [role="button"], a');
-        if (btns.length > 3) break;
-        var cr = cur.getBoundingClientRect();
-        if (cr.height > 200 || cr.top > 200) break;
-        toHide.push(cur);
-        cur = cur.parentElement;
-      }
       el.style.display = window.__ydbTopHidden ? 'none' : '';
-      for (var i = 0; i < toHide.length; i++) {
-        toHide[i].style.display = window.__ydbTopHidden ? 'none' : '';
-      }
     } catch (e) {}
   };
 
