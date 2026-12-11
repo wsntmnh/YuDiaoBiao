@@ -610,15 +610,7 @@ final class WebViewModel: NSObject, ObservableObject {
     @objc private func handleDoubleTap() {
         pasteCurrentPhrase()
     }
-}
 
-// 双击手势要和网页自己的手势同时认出来，不然网页的双击
-// 会把这个双击顶掉，导致双击根本没反应。
-extension WebViewModel: UIGestureRecognizerDelegate {
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        return true
-    }
-}
     private var tipDismissed = false
     private var qrPollTimer: Timer?
 
@@ -783,6 +775,14 @@ extension WebViewModel: UIGestureRecognizerDelegate {
                 self.qrSaveMessage = "保存失败，请检查相册权限后重试"
             }
         }
+    }
+}
+
+// 双击手势要和网页自己的手势同时认出来，不然网页的双击
+// 会把这个双击顶掉，导致双击根本没反应。
+extension WebViewModel: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        return true
     }
 }
 
