@@ -413,30 +413,15 @@ let chromeScript = """
     window.__ydbApplyBottomHidden();
     window.__ydbPropagate('__ydbSetBottomHidden', !!h);
   };
-  // 双击格子粘常用字：网页自己的双击事件 + 触摸双击都听，
-  // 收到就告诉 App 去粘（App 那边 1 秒内只粘一次，不会粘两遍）。
-  // 不用 App 的手势去拦双击：1.3.9 那样会闪退。
-  // 触摸双击只认同一位置（30px 内、350ms 内）的两下，
-  // 快速点不同格子不会误触发。
+  // 双击格子粘常用字：只听网页自己的双击事件，收到就告诉
+  // App 去粘（App 那边 1 秒内只粘一次，不会粘两遍）。
+  // 不用触摸双击去猜：上下滑的时候手指一起一落也算两下，
+  // 会误触发粘贴，滑着滑着就闪退。也不用 App 的手势去拦
+  // 双击：1.3.9 那样会闪退。
   try {
     document.addEventListener('dblclick', function () {
       try { window.webkit.messageHandlers.ydbPaste.postMessage('tap'); } catch (e) {}
     });
-    var __ydbLastTouch = null;
-    document.addEventListener('touchend', function (ev) {
-      var now = Date.now();
-      var t = ev.changedTouches && ev.changedTouches[0];
-      var x = t ? t.clientX : 0;
-      var y = t ? t.clientY : 0;
-      if (__ydbLastTouch && (now - __ydbLastTouch.time < 350)) {
-        var dx = x - __ydbLastTouch.x;
-        var dy = y - __ydbLastTouch.y;
-        if (dx * dx + dy * dy < 900) {
-          try { window.webkit.messageHandlers.ydbPaste.postMessage('tap'); } catch (e) {}
-        }
-      }
-      __ydbLastTouch = { time: now, x: x, y: y };
-    }, { passive: true });
   } catch (e) {}
   // 这一帧自己先藏一次，再每 3 秒补一次，免得只靠主页面定时器
   // （跨域 iframe 收不到主页面那份）。能读到顶层窗口的状态
@@ -517,16 +502,20 @@ final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
     }
     /// 网页里双击格子：等表格自己进编辑模式，编辑框出来后再把
     /// 当前常用字插进去。还没建常用字就打开常用字页去建一个。
-    /// 网页双击和触摸双击可能同时报上来，1 秒内只粘一次。
+    /// 网页双击可能一次报上来两回，1 秒内只粘一次；上一次
+    /// 还没粘完（3 次重试还没跑完）也不再开一次。
     private var lastPasteRequest = Date.distantPast
+    private var pasteInProgress = false
     func pasteCurrentPhrase() {
         let now = Date()
         if now.timeIntervalSince(lastPasteRequest) < 1.0 { return }
+        if pasteInProgress { return }
         lastPasteRequest = now
         guard let phrase = currentPhrase, !phrase.isEmpty else {
             showCommonPhrases = true
             return
         }
+        pasteInProgress = true
         attemptInsert(phrase, attempt: 1)
     }
     /// 网页发来的双击消息（ydbPaste），收到就去粘常用字。
@@ -642,11 +631,15 @@ final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 let s = result as? String ?? ""
-                if s.hasPrefix("ok:") { return }
+                if s.hasPrefix("ok:") {
+                    self.pasteInProgress = false
+                    return
+                }
                 if attempt < 3 {
                     self.attemptInsert(text, attempt: attempt + 1)
                 } else {
                     // 3 次都插不进去，弹诊断出来，截图发给我再调。
+                    self.pasteInProgress = false
                     self.pasteDiagnose = "双击粘贴没粘上。\n要粘的字：" + text + "\n" + s
                 }
             }
@@ -666,7 +659,7 @@ final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         // 网页里双击格子会发 ydbPaste 消息过来（见 chromeScript
-        // 里 dblclick / touchend 监听），App 收到就去粘常用字。
+        // 里 dblclick 监听），App 收到就去粘常用字。
         webView.configuration.userContentController.add(self, name: "ydbPaste")
         // 网页顶部不要再加一次安全区内边距：网页框已经在状态栏下面了，
         // 再加一次会让顶栏下面多出一大块空白。
