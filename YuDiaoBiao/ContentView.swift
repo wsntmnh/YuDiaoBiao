@@ -116,7 +116,7 @@ let chromeScript = """
       try { bars = window.__ydbFindBottomBars ? window.__ydbFindBottomBars() : []; } catch (e) {}
       out.push('底部按钮: 找到 ' + bars.length + ' 个');
       out.push('页面高: ' + Math.round(document.body ? document.body.scrollHeight : 0) + '，视口高: ' + Math.round(window.innerHeight));
-      return out.join('\n');
+      return out.join('\\n');
     } catch (e) { return '诊断失败: ' + e; }
   };
   window.__ydbSetTopHidden = function (h) {
@@ -265,7 +265,7 @@ let chromeScript = """
             if (r4.top >= vh * 0.85 && r4.height >= 20 && r4.height <= 150 && r4.width < vw * 0.98) {
               var t4 = (p4.textContent || '').trim();
               if (isTabBar(t4)) break;
-              if (/^\d+$/.test(t4)) break;
+              if (/^\\d+$/.test(t4)) break;
               if (t4.length > 20) break;
               var pos4 = getComputedStyle(p4).position;
               var hasIcon4 = p4.querySelector('button, svg, img, [role="button"]') !== null;
