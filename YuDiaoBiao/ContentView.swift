@@ -66,12 +66,45 @@ let chromeScript = """
       bar = window.__ydbFindTopBar();
       window.__ydbTopBar = bar;
     }
-    if (!bar) return;
-    bar.style.display = window.__ydbTopHidden ? 'none' : '';
+    if (bar) bar.style.display = window.__ydbTopHidden ? 'none' : '';
+    // 再把顶栏区整个收掉，免得留一大块空白（手机版才有这个顶栏区）。
+    window.__ydbApplyTopSection();
   };
   window.__ydbSetTopHidden = function (h) {
     window.__ydbTopHidden = !!h;
     window.__ydbApplyTopHidden();
+  };
+  // 手机版顶栏区：把“APP内打开”那一整块（包括它占的空白）整个收掉，
+  // 顶栏才和电脑版一样贴到上面。只在手机版有这块，电脑版没有这行字，找不到就不动。
+  window.__ydbTopSection = null;
+  window.__ydbFindTopSection = function () {
+    try {
+      var r = document.evaluate("//*[contains(text(), 'APP内打开')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      if (!r || r.snapshotLength === 0) return null;
+      var el = r.snapshotItem(0);
+      var sec = el;
+      while (sec && sec.parentElement && sec.parentElement !== document.body) {
+        sec = sec.parentElement;
+      }
+      if (!sec || sec === document.body) return null;
+      var sr = sec.getBoundingClientRect();
+      if (sr.top > 160 || sr.height > 300) return null;
+      var t = sec.textContent || '';
+      if (t.indexOf('发运') !== -1 || t.indexOf('移库') !== -1) return null;
+      // 里面如果有多个按钮 / 链接（比如工具栏的房子、分享、菜单），就不是单纯的顶栏区，不动它。
+      var btns = sec.querySelectorAll('button, [role="button"], a');
+      if (btns.length > 3) return null;
+      return sec;
+    } catch (e) { return null; }
+  };
+  window.__ydbApplyTopSection = function () {
+    var sec = window.__ydbTopSection;
+    if (!sec || !document.contains(sec)) {
+      sec = window.__ydbFindTopSection();
+      window.__ydbTopSection = sec;
+    }
+    if (!sec) return;
+    sec.style.display = window.__ydbTopHidden ? 'none' : '';
   };
 
   window.__ydbBottomHidden = true;
@@ -143,20 +176,20 @@ let chromeScript = """
           q = q.parentElement;
         }
       }
-      // 三、编辑工具条：底部区域里装了多个按钮的小容器。
+      // 三、编辑工具条：底部区域里装了多个按钮 / 图标的小容器。
       // （不管它是 fixed / sticky / absolute 还是跟随页面排布，
-      // 只要里面有多个按钮、又在底部区域，就是浮动工具条。）
-      var allBtns = document.querySelectorAll('button, [role="button"]');
-      for (var bi = 0; bi < allBtns.length; bi++) {
-        var bBtn = allBtns[bi];
-        if (!inBottom(bBtn.getBoundingClientRect())) continue;
-        if (isTabBar(bBtn.textContent || '')) continue;
-        var q = bBtn;
+      // 只要里面有多个按钮 / 图标、又在底部区域，就是浮动工具条。）
+      var ctrls = document.querySelectorAll('button, [role="button"], svg');
+      for (var bi = 0; bi < ctrls.length; bi++) {
+        var ctrl = ctrls[bi];
+        if (!inBottom(ctrl.getBoundingClientRect())) continue;
+        if (isTabBar(ctrl.textContent || '')) continue;
+        var q = ctrl;
         for (var kq = 0; kq < 4 && q && q !== document.body; kq++) {
           var rq = q.getBoundingClientRect();
           if (inBottom(rq)) {
-            var nBtn = q.querySelectorAll('button, [role="button"]').length;
-            if (nBtn >= 3 && !isTabBar(q.textContent || '')) { add(q); break; }
+            var nCtrl = q.querySelectorAll('button, [role="button"], svg').length;
+            if (nCtrl >= 3 && !isTabBar(q.textContent || '')) { add(q); break; }
           }
           q = q.parentElement;
         }
