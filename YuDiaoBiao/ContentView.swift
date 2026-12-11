@@ -497,8 +497,14 @@ final class WebViewModel: NSObject, ObservableObject {
             showCommonPhrases = true
             return
         }
+        // 双击震一下，让用户知道双击被认出来了。
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        attemptInsert(phrase, attempt: 1)
+    }
+    /// 第 1 次等 0.6 秒让编辑框出来，之后每次再等 0.6 秒，最多试 3 次。
+    private func attemptInsert(_ text: String, attempt: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            self?.insertTextIntoEditor(phrase, retry: true)
+            self?.insertTextIntoEditor(text, attempt: attempt)
         }
     }
     /// 双击粘贴失败的诊断（弹出来给用户截图发我）。
@@ -506,9 +512,10 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 把常用字插进编辑框，再确认保存（回车 + 失焦），让格子
     /// 真正存下这个值。编辑框不只看当前焦点：焦点元素先试，
     /// 再试页面里所有输入框 / 可编辑区（有的编辑框是 0 尺寸的
-    /// 隐藏输入框，只看得见的会漏掉）；插不上就重试一次，
-    /// 还是插不上就把诊断弹出来。
-    private func insertTextIntoEditor(_ text: String, retry: Bool) {
+    /// 隐藏输入框，只看得见的会漏掉）；插完要回读确认字真的
+    /// 进去了才算成，没确认就换下一个接着试；3 次都插不上
+    /// 就把诊断弹出来。
+    private func insertTextIntoEditor(_ text: String, attempt: Int) {
         guard let data = try? JSONSerialization.data(withJSONObject: text, options: []),
               let jsText = String(data: data, encoding: .utf8) else { return }
         let js = """
@@ -524,6 +531,12 @@ final class WebViewModel: NSObject, ObservableObject {
             }
             el.dispatchEvent(new Event('input', {bubbles:true}));
             el.dispatchEvent(new Event('change', {bubbles:true}));
+          }
+          function getValue(el) {
+            var tag = (el.tagName || '').toUpperCase();
+            if (tag === 'INPUT' || tag === 'TEXTAREA') return el.value || '';
+            if (el.isContentEditable) return el.textContent || '';
+            return '';
           }
           function insertInto(el) {
             var tag = (el.tagName || '').toUpperCase();
@@ -544,6 +557,9 @@ final class WebViewModel: NSObject, ObservableObject {
               try { document.execCommand('insertText', false, text); return true; } catch (err) { return false; }
             }
             return false;
+          }
+          function verify(el) {
+            try { return getValue(el).indexOf(text) >= 0; } catch (err) { return false; }
           }
           function commit(el) {
             try {
@@ -566,27 +582,27 @@ final class WebViewModel: NSObject, ObservableObject {
           for (var i = 0; i < els.length; i++) {
             if (cands.indexOf(els[i]) < 0) cands.push(els[i]);
           }
+          var tried = [];
           for (var j = 0; j < cands.length; j++) {
             var el = cands[j];
-            if (insertInto(el)) {
+            tried.push(desc(el));
+            if (insertInto(el) && verify(el)) {
               (function(target){ setTimeout(function(){ commit(target); }, 300); })(el);
               return 'ok:' + desc(el);
             }
           }
           var total = document.querySelectorAll('input, textarea, [contenteditable]').length;
-          return 'fail ae=' + desc(ae) + ' editables=' + total;
+          return 'fail ae=' + desc(ae) + ' editables=' + total + ' tried=[' + tried.slice(0,5).join('|') + ']';
         })()
         """
         webView.evaluateJavaScript(js) { [weak self] result, _ in
             guard let self = self else { return }
             let s = result as? String ?? ""
             if s.hasPrefix("ok:") { return }
-            if retry {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    self.insertTextIntoEditor(text, retry: false)
-                }
+            if attempt < 3 {
+                self.attemptInsert(text, attempt: attempt + 1)
             } else {
-                // 还是插不进去，弹诊断出来，截图发给我再调。
+                // 3 次都插不进去，弹诊断出来，截图发给我再调。
                 self.pasteDiagnose = "双击粘贴没粘上。\n要粘的字：" + text + "\n" + s
             }
         }
@@ -594,6 +610,15 @@ final class WebViewModel: NSObject, ObservableObject {
     @objc private func handleDoubleTap() {
         pasteCurrentPhrase()
     }
+}
+
+// 双击手势要和网页自己的手势同时认出来，不然网页的双击
+// 会把这个双击顶掉，导致双击根本没反应。
+extension WebViewModel: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        return true
+    }
+}
     private var tipDismissed = false
     private var qrPollTimer: Timer?
 
@@ -608,9 +633,12 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         // 双击格子粘常用字：不拦住这次触摸，表格自己还能进编辑模式。
+        // 允许和网页自己的手势同时认出来，不然网页的双击会把
+        // 这个双击顶掉，导致双击根本没反应。
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
         doubleTap.numberOfTapsRequired = 2
         doubleTap.cancelsTouchesInView = false
+        doubleTap.delegate = self
         webView.addGestureRecognizer(doubleTap)
         // 网页顶部不要再加一次安全区内边距：网页框已经在状态栏下面了，
         // 再加一次会让顶栏下面多出一大块空白。
