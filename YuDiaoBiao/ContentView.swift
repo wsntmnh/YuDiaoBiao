@@ -419,8 +419,6 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var barsVisible = false
     private var tipDismissed = false
     private var qrPollTimer: Timer?
-    private var hasAutoSwitchedToDesktop = false
-    private var autoSwitchTries = 0
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -435,7 +433,9 @@ final class WebViewModel: NSObject, ObservableObject {
         // 网页顶部不要再加一次安全区内边距：网页框已经在状态栏下面了，
         // 再加一次会让顶栏下面多出一大块空白。
         webView.scrollView.contentInsetAdjustmentBehavior = .never
-        // 默认手机版 UA（不设置 customUserAgent）；没登录时再自动切电脑版扫码登录。
+        // 默认手机版 UA（不设置 customUserAgent），打开就直接进手机版。
+        // 以前没登录会自动切电脑版扫码，现在不自动切了：要登录就
+        // 点底栏“电脑版”过去扫，登录完再点“手机版”回来。
         loadDocument()
         // 登录框是点出来的，不会触发页面加载完成，所以轮询查登录状态。
         qrPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -450,13 +450,11 @@ final class WebViewModel: NSObject, ObservableObject {
     func loadDocument() {
         errorMessage = nil
         isLoading = true
-        autoSwitchTries = 0
         webView.load(URLRequest(url: documentURL))
     }
 
     func reload() {
         errorMessage = nil
-        autoSwitchTries = 0
         webView.reload()
     }
 
@@ -479,23 +477,6 @@ final class WebViewModel: NSObject, ObservableObject {
         showWeChatTip = false
     }
 
-    /// 没登录时自动切到电脑版（手机版登录页没有二维码，只有电脑版能扫码）。
-    /// 只在打开时没登录的情况下触发一次；登录后用户自己用底栏切换。
-    private func maybeAutoSwitchToDesktopForLogin() {
-        guard !useDesktopUA, !hasAutoSwitchedToDesktop, autoSwitchTries < 5 else { return }
-        guard let url = webView.url?.absoluteString, url.contains("/sheet/") else { return }
-        autoSwitchTries += 1
-        webView.evaluateJavaScript("!!document.evaluate(\"//*[contains(text(), '立即登录')]\", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null).snapshotLength") { [weak self] result, _ in
-            guard let self else { return }
-            if result as? Bool == true, !self.useDesktopUA, !self.hasAutoSwitchedToDesktop {
-                self.hasAutoSwitchedToDesktop = true
-                self.useDesktopUA = true
-                self.webView.customUserAgent = desktopUserAgent
-                self.reload()
-            }
-        }
-    }
-
     /// 轮询查登录状态：电脑版扫码 iframe 出现就弹提示卡片；
     /// 万一进了手机版登录页，就弹手机版提示卡片；
     /// 顺带把网页顶栏和底部浮动按钮按当前状态藏好 / 显示出来。
@@ -514,7 +495,6 @@ final class WebViewModel: NSObject, ObservableObject {
         }
         webView.evaluateJavaScript("window.__ydbApplyTopHidden && window.__ydbApplyTopHidden()")
         webView.evaluateJavaScript("window.__ydbApplyBottomHidden && window.__ydbApplyBottomHidden()")
-        maybeAutoSwitchToDesktopForLogin()
     }
 
     /// 把屏幕上的微信登录二维码保存到相册。
@@ -600,7 +580,6 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
         isLoading = false
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
-        autoSwitchTries = 0
         checkLoginState()
     }
 
