@@ -182,12 +182,19 @@ let chromeScript = """
   // 动——这时守线看不到结构，收什么都可能收错；等加载完再收。
   window.__ydbCollapseTopHeader = function () {
     try {
+      // 先处理“显示”：无条件把横幅恢复出来，哪怕页面现在是
+      // 白的（高 0）也要恢复，否则白页后点“显示”救不回来。
+      var banner = document.getElementById('promotion-top-banner');
+      if (!window.__ydbTopHidden) {
+        if (banner) banner.style.display = '';
+        return;
+      }
+      // “藏”才走这道保险：页面还没铺开时先不动，等加载完再收。
       if (!document.body || document.body.scrollHeight < 100) return;
       // 只按 id 收横幅，不再用 XPath 找那行字——XPath 全文档
       // 扫一遍很重，每秒跑一次可能拖垮页面渲染；横幅里本来
       // 就包着那行字，收横幅就够了。
-      var banner = document.getElementById('promotion-top-banner');
-      if (banner) banner.style.display = window.__ydbTopHidden ? 'none' : '';
+      if (banner) banner.style.display = 'none';
     } catch (e) {}
   };
 
@@ -353,8 +360,26 @@ let chromeScript = """
   };
   window.__ydbApplyBottomHidden = function () {
     if (window.__ydbHideEnabled === false) return;
-    // 页面还没铺开时先不动——加载中容器的尺寸会变，认法可能
-    // 把大容器认成底部按钮，藏掉就整页变白。
+    var cached = window.__ydbBottomBars || [];
+    var grps = [];
+    try {
+      grps = document.querySelectorAll('[class*="action-button-group_"]');
+    } catch (e) {}
+    // 先处理“显示”：把缓存和现查到的全部恢复出来、清空缓存，
+    // 哪怕页面现在是白的也要恢复，否则白页后点“显示”救不回来。
+    if (!window.__ydbBottomHidden) {
+      for (var ri = 0; ri < cached.length; ri++) {
+        if (document.contains(cached[ri])) cached[ri].style.display = '';
+      }
+      for (var rj = 0; rj < grps.length; rj++) {
+        grps[rj].style.display = '';
+      }
+      window.__ydbBottomBars = [];
+      window.__ydbPropagate('__ydbApplyBottomHidden');
+      return;
+    }
+    // “藏”才走这道保险：页面还没铺开时先不动——加载中容器的
+    // 尺寸会变，认法可能把大容器认成底部按钮，藏掉就整页变白。
     if (!document.body || document.body.scrollHeight < 100) return;
     // 轻量收法：直接按类名找底部那排工具条的容器（1.2.3 诊断
     // 量过：div.action-button-group_action-button-group_，
@@ -362,20 +387,19 @@ let chromeScript = """
     // 就够了。不再每秒跑 elementFromPoint 采样和全文档 div 扫
     // 描——那套重认法每秒逼页面反复排版，可能是白页的真凶。
     // 认法函数 __ydbFindBottomBars 只留给点版本号时的诊断用。
-    var cached = window.__ydbBottomBars || [];
-    var grps = [];
-    try {
-      grps = document.querySelectorAll('[class*="action-button-group_"]');
-    } catch (e) {}
+    // 每轮只用现查的结果，不再往永久缓存里并——藏掉的元素量
+    // 出来是 0 高，永远过“高 ≤100”的筛选，缓存会把一次认错
+    // 变成永久。
+    var all = [];
     for (var gi = 0; gi < grps.length; gi++) {
-      if (cached.indexOf(grps[gi]) === -1) cached.push(grps[gi]);
+      if (all.indexOf(grps[gi]) === -1) all.push(grps[gi]);
     }
-    cached = cached.filter(function (el) { return document.contains(el); });
+    all = all.filter(function (el) { return document.contains(el); });
     // 只藏小东西（高 <= 100），大容器一律不碰，免得收错整页。
-    cached = cached.filter(function (el) { return el.getBoundingClientRect().height <= 100; });
-    window.__ydbBottomBars = cached;
-    for (var j = 0; j < cached.length; j++) {
-      cached[j].style.display = window.__ydbBottomHidden ? 'none' : '';
+    all = all.filter(function (el) { return el.getBoundingClientRect().height <= 100; });
+    window.__ydbBottomBars = all;
+    for (var j = 0; j < all.length; j++) {
+      all[j].style.display = 'none';
     }
     // 也做到 iframe 里一份。
     window.__ydbPropagate('__ydbApplyBottomHidden');
