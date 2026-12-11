@@ -455,6 +455,8 @@ struct ContentView: View {
             ZStack {
                 DocWebView(model: model)
                     .ignoresSafeArea(edges: .bottom)
+                    // 隐藏模式下网页顶栏再往上贴 20pt，紧贴状态栏下面。
+                    .padding(.top, model.barsVisible ? 0 : -20)
                 if model.showWeChatTip {
                     VStack {
                         weChatTipCard
