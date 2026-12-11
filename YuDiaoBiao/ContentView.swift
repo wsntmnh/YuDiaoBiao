@@ -501,41 +501,93 @@ final class WebViewModel: NSObject, ObservableObject {
             self?.insertTextIntoEditor(phrase, retry: true)
         }
     }
+    /// 双击粘贴失败的诊断（弹出来给用户截图发我）。
+    @Published var pasteDiagnose: String?
+    /// 把常用字插进编辑框，再确认保存（回车 + 失焦），让格子
+    /// 真正存下这个值。编辑框不只看当前焦点：焦点元素先试，
+    /// 再试页面里所有输入框 / 可编辑区（有的编辑框是 0 尺寸的
+    /// 隐藏输入框，只看得见的会漏掉）；插不上就重试一次，
+    /// 还是插不上就把诊断弹出来。
     private func insertTextIntoEditor(_ text: String, retry: Bool) {
         guard let data = try? JSONSerialization.data(withJSONObject: text, options: []),
               let jsText = String(data: data, encoding: .utf8) else { return }
         let js = """
         (function(){
           var text = \(jsText);
-          var el = document.activeElement;
-          if (!el) return 'no-focus';
-          var tag = (el.tagName || '').toUpperCase();
-          if (tag === 'INPUT' || tag === 'TEXTAREA') {
+          function setInputValue(el, val) {
             try {
-              var s = el.selectionStart == null ? el.value.length : el.selectionStart;
-              var e = el.selectionEnd == null ? el.value.length : el.selectionEnd;
-              el.setRangeText(text, s, e, 'end');
+              var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+              var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+              setter.call(el, val);
             } catch (err) {
-              el.value = (el.value || '') + text;
+              el.value = val;
             }
             el.dispatchEvent(new Event('input', {bubbles:true}));
             el.dispatchEvent(new Event('change', {bubbles:true}));
-            return 'input';
           }
-          if (el.isContentEditable) {
-            document.execCommand('insertText', false, text);
-            return 'editable';
+          function insertInto(el) {
+            var tag = (el.tagName || '').toUpperCase();
+            if (tag === 'INPUT' || tag === 'TEXTAREA') {
+              try {
+                var cur = el.value || '';
+                var s = (el.selectionStart == null) ? cur.length : el.selectionStart;
+                var e = (el.selectionEnd == null) ? cur.length : el.selectionEnd;
+                var nv = cur.slice(0, s) + text + cur.slice(e);
+                setInputValue(el, nv);
+                try { el.setSelectionRange(s + text.length, s + text.length); } catch (err) {}
+              } catch (err) {
+                setInputValue(el, (el.value || '') + text);
+              }
+              return true;
+            }
+            if (el.isContentEditable) {
+              try { document.execCommand('insertText', false, text); return true; } catch (err) { return false; }
+            }
+            return false;
           }
-          try { if (document.execCommand('insertText', false, text)) return 'exec'; } catch (err) {}
-          return 'no-editable';
+          function commit(el) {
+            try {
+              el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true}));
+              el.dispatchEvent(new KeyboardEvent('keyup', {key:'Enter', bubbles:true, cancelable:true}));
+            } catch (err) {}
+            try { el.blur(); } catch (err) {}
+          }
+          function desc(el) {
+            if (!el) return 'none';
+            var c = '';
+            try { c = (el.className || '').toString(); } catch (err) {}
+            var id = el.id || '';
+            return (el.tagName || '?') + (id ? '#' + id : '') + (c ? '.' + c.slice(0,40) : '');
+          }
+          var cands = [];
+          var ae = document.activeElement;
+          if (ae) cands.push(ae);
+          var els = document.querySelectorAll('input, textarea, [contenteditable]');
+          for (var i = 0; i < els.length; i++) {
+            if (cands.indexOf(els[i]) < 0) cands.push(els[i]);
+          }
+          for (var j = 0; j < cands.length; j++) {
+            var el = cands[j];
+            if (insertInto(el)) {
+              (function(target){ setTimeout(function(){ commit(target); }, 300); })(el);
+              return 'ok:' + desc(el);
+            }
+          }
+          var total = document.querySelectorAll('input, textarea, [contenteditable]').length;
+          return 'fail ae=' + desc(ae) + ' editables=' + total;
         })()
         """
         webView.evaluateJavaScript(js) { [weak self] result, _ in
-            if retry, let s = result as? String, (s == "no-focus" || s == "no-editable") {
-                // 编辑框还没出来，再等一下重试一次。
+            guard let self = self else { return }
+            let s = result as? String ?? ""
+            if s.hasPrefix("ok:") { return }
+            if retry {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    self?.insertTextIntoEditor(text, retry: false)
+                    self.insertTextIntoEditor(text, retry: false)
                 }
+            } else {
+                // 还是插不进去，弹诊断出来，截图发给我再调。
+                self.pasteDiagnose = "双击粘贴没粘上。\n要粘的字：" + text + "\n" + s
             }
         }
     }
@@ -920,6 +972,14 @@ struct ContentView: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(diagnoseText)
+        }
+        .alert("双击粘贴没粘上", isPresented: Binding(
+            get: { model.pasteDiagnose != nil },
+            set: { if !$0 { model.pasteDiagnose = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(model.pasteDiagnose ?? "")
         }
         .sheet(isPresented: $model.showCommonPhrases) {
             CommonPhrasesView(model: model)
