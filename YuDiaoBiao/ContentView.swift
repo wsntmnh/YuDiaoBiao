@@ -170,18 +170,20 @@ let chromeScript = """
     window.__ydbApplyTopHidden();
     window.__ydbPropagate('__ydbSetTopHidden', !!h);
   };
-  // 手机版顶栏区：1.2.0 还是白页——诊断说页面高 0、“顶栏字”
-  // 无、底部命中是 html 0x0@0，说明整页都被收掉了。收祖先
-  // 这条路太险：页面没加载完时守线看不到“发运/移库”，根容
-  // 器看着又小又没按钮，一收就把整页收掉，而且收掉之后诊
-  // 断也量不到东西了。现在只藏“APP内打开”这行字本身，一
-  // 个小元素，绝不可能把整页变白；顶栏那条空壳先留着，等诊
-  // 断把结构报上来再决定收哪一层。
+  // 手机版顶栏区：诊断报上来了，那行字是个推广横幅，id 是
+  // promotion-top-banner（button.dui-m-button.app-promotion-
+  // top-banner-bu…，外面是 div.app-promotion-top-banner-
+  // wrapper，再外面是 div.banner-show#promotion-top-banner）。
+  // 现在按 id 收整条横幅，最准，就是这一条，不再往上收祖先。
+  // 另外加一道保险：页面还没铺开（body 几乎没高度）时先不
+  // 动——这时守线看不到结构，收什么都可能收错；等加载完再收。
   window.__ydbCollapseTopHeader = function () {
     try {
+      if (!document.body || document.body.scrollHeight < 100) return;
+      var banner = document.getElementById('promotion-top-banner');
+      if (banner) banner.style.display = window.__ydbTopHidden ? 'none' : '';
       var el = window.__ydbFindTextEl('APP内打开');
-      if (!el) return;
-      el.style.display = window.__ydbTopHidden ? 'none' : '';
+      if (el) el.style.display = window.__ydbTopHidden ? 'none' : '';
     } catch (e) {}
   };
 
