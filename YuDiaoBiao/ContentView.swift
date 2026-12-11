@@ -143,21 +143,40 @@ let chromeScript = """
           q = q.parentElement;
         }
       }
+      // 三、编辑工具条：底部区域里装了多个按钮的小容器。
+      // （不管它是 fixed / sticky / absolute 还是跟随页面排布，
+      // 只要里面有多个按钮、又在底部区域，就是浮动工具条。）
+      var allBtns = document.querySelectorAll('button, [role="button"]');
+      for (var bi = 0; bi < allBtns.length; bi++) {
+        var bBtn = allBtns[bi];
+        if (!inBottom(bBtn.getBoundingClientRect())) continue;
+        if (isTabBar(bBtn.textContent || '')) continue;
+        var q = bBtn;
+        for (var kq = 0; kq < 4 && q && q !== document.body; kq++) {
+          var rq = q.getBoundingClientRect();
+          if (inBottom(rq)) {
+            var nBtn = q.querySelectorAll('button, [role="button"]').length;
+            if (nBtn >= 3 && !isTabBar(q.textContent || '')) { add(q); break; }
+          }
+          q = q.parentElement;
+        }
+      }
       return seen;
     } catch (e) { return []; }
   };
   window.__ydbApplyBottomHidden = function () {
-    var bars = window.__ydbBottomBars || [];
-    var alive = bars.length > 0;
-    for (var i = 0; i < bars.length; i++) {
-      if (!document.contains(bars[i])) { alive = false; break; }
+    // 每次都重新找一遍，再和以前藏过的合并：新冒出来的按钮能藏掉，
+    // 以前藏过的点“显示”时也能找回来。
+    var cached = window.__ydbBottomBars || [];
+    var fresh = window.__ydbFindBottomBars();
+    var all = cached.slice();
+    for (var i = 0; i < fresh.length; i++) {
+      if (all.indexOf(fresh[i]) === -1) all.push(fresh[i]);
     }
-    if (!alive) {
-      bars = window.__ydbFindBottomBars();
-      window.__ydbBottomBars = bars;
-    }
-    for (var j = 0; j < bars.length; j++) {
-      bars[j].style.display = window.__ydbBottomHidden ? 'none' : '';
+    all = all.filter(function (el) { return document.contains(el); });
+    window.__ydbBottomBars = all;
+    for (var j = 0; j < all.length; j++) {
+      all[j].style.display = window.__ydbBottomHidden ? 'none' : '';
     }
   };
   window.__ydbSetBottomHidden = function (h) {
