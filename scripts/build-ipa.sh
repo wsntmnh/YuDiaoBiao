@@ -50,6 +50,9 @@ cp -R "$APP_PATH" build/Payload/
 # 保持二进制格式不变，保证 weixin://、mqq:// 能正常调起对应 App。
 /usr/bin/plutil -remove LSApplicationQueriesSchemes build/Payload/YuDiaoBiao.app/Info.plist 2>/dev/null || true
 /usr/bin/plutil -insert LSApplicationQueriesSchemes -xml '<array><string>weixin</string><string>mqq</string><string>mqqapi</string></array>' build/Payload/YuDiaoBiao.app/Info.plist
+# 保存二维码要写相册，加 NSPhotoLibraryAddUsageDescription，否则保存会被系统拒绝。
+/usr/bin/plutil -remove NSPhotoLibraryAddUsageDescription build/Payload/YuDiaoBiao.app/Info.plist 2>/dev/null || true
+/usr/bin/plutil -insert NSPhotoLibraryAddUsageDescription -string '保存微信登录二维码到相册，再到微信扫一扫里使用。' build/Payload/YuDiaoBiao.app/Info.plist
 cd build
 rm -f YuDiaoBiao-unsigned.ipa
 zip -qr YuDiaoBiao-unsigned.ipa Payload
