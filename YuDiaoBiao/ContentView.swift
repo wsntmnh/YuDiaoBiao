@@ -61,13 +61,13 @@ let chromeScript = """
     } catch (e) { return null; }
   };
   window.__ydbTopHidden = true;
-  // 1.2.3 诊断版：先把所有隐藏关掉，只留诊断。1.2.2 里顶栏
-  // 已经加了“页面没铺开时不动”的保险、底部也一个都认不到，
-  // 照理什么都没藏，可页面还是白的——得先确认白页到底是藏
-  // 出来的，还是页面自己就没加载出来。这版什么都不藏，如果
-  // 表格能出来，说明是藏的问题；如果还是白的，就是加载的
-  // 问题，再查加载。
-  window.__ydbHideEnabled = false;
+  // 1.2.3 证实了：隐藏关掉，手机版就能正常显示——白页是藏
+  // 出来的。元凶很可能是 __ydbFindTopBar：它从那行字往上找
+  // 一个“条形”祖先，页面加载中根容器一时很矮（高 < 110、
+  // 在顶部、够宽）就被它认成顶栏，藏掉还缓存起来，表格就
+  // 渲染进了一个藏起来的根里，整页变白。1.2.4 不再用它找条
+  // 形祖先、不再缓存，顶栏只按 id 收那条 42 高的推广横幅。
+  window.__ydbHideEnabled = true;
   window.__ydbTopBar = null;
   window.__ydbFindTopBar = function () {
     try {
@@ -84,13 +84,8 @@ let chromeScript = """
   };
   window.__ydbApplyTopHidden = function () {
     if (window.__ydbHideEnabled === false) return;
-    var bar = window.__ydbTopBar;
-    if (!bar || !document.contains(bar)) {
-      bar = window.__ydbFindTopBar();
-      window.__ydbTopBar = bar;
-    }
-    if (bar) bar.style.display = window.__ydbTopHidden ? 'none' : '';
-    // 再把顶栏区的外壳逐层收掉，免得留一大块空白（手机版才有这个顶栏区）。
+    // 只按 id 收那条推广横幅，不再找“条形”祖先、不再缓存。
+    // 加载中根容器一时很矮会被误认成顶栏，藏掉就整页变白。
     window.__ydbCollapseTopHeader();
     // 也做到 iframe 里一份。
     window.__ydbPropagate('__ydbApplyTopHidden');
@@ -357,6 +352,9 @@ let chromeScript = """
   };
   window.__ydbApplyBottomHidden = function () {
     if (window.__ydbHideEnabled === false) return;
+    // 页面还没铺开时先不动——加载中容器的尺寸会变，认法可能
+    // 把大容器认成底部按钮，藏掉就整页变白。
+    if (!document.body || document.body.scrollHeight < 100) return;
     // 每次都重新找一遍，再和以前藏过的合并：新冒出来的按钮能藏掉，
     // 以前藏过的点“显示”时也能找回来。
     var cached = window.__ydbBottomBars || [];
@@ -366,6 +364,8 @@ let chromeScript = """
       if (all.indexOf(fresh[i]) === -1) all.push(fresh[i]);
     }
     all = all.filter(function (el) { return document.contains(el); });
+    // 只藏小东西（高 <= 100），大容器一律不碰，免得收错整页。
+    all = all.filter(function (el) { return el.getBoundingClientRect().height <= 100; });
     window.__ydbBottomBars = all;
     for (var j = 0; j < all.length; j++) {
       all[j].style.display = window.__ydbBottomHidden ? 'none' : '';
