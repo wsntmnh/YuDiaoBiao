@@ -155,17 +155,17 @@ let chromeScript = """
     window.__ydbPropagate('__ydbSetTopHidden', !!h);
   };
   // 手机版顶栏区：从“APP内打开”那行往上逐层收掉只属于顶栏区的
-  // 祖先。1.1.8 的诊断证实手机版 0 个 iframe、“APP内打开”在、
-  // 但“顶栏行没找到”——之前要求先找到一个“条形”祖先（高
-  // 30~110、top<160、宽>一半），认不到就直接返回，什么都没藏。
-  // 现在不要求那个条形祖先了：先把这行字本身藏掉，再往上逐层
-  // 收，守住三条线就停（表格切换栏、按钮太多像工具栏、个头
-  // 太大或太靠下），绝不收到工具栏和表格。
+  // 祖先。1.1.9 的教训：不能边量边藏——藏掉一个，上面几层的
+  // 尺寸就塌成 0，高度/top 的守线全失效，会一路收到整页变白
+  // （1.1.9 切到手机版就是白页）。现在先把要收的祖先都找出
+  // 来（这时页面还没动，量到的尺寸是准的），再一次性藏掉。
+  // 守住三条线就停：表格切换栏、按钮太多像工具栏、个头太大
+  // 或太靠下，绝不收到工具栏和表格。
   window.__ydbCollapseTopHeader = function () {
     try {
       var el = window.__ydbFindTextEl('APP内打开');
       if (!el) return;
-      el.style.display = window.__ydbTopHidden ? 'none' : '';
+      var toHide = [];
       var cur = el.parentElement;
       for (var k = 0; k < 6 && cur && cur !== document.body; k++) {
         var t = cur.textContent || '';
@@ -173,9 +173,13 @@ let chromeScript = """
         var btns = cur.querySelectorAll('button, [role="button"], a');
         if (btns.length > 3) break;
         var cr = cur.getBoundingClientRect();
-        if (cr.height > 300 || cr.top > 200) break;
-        cur.style.display = window.__ydbTopHidden ? 'none' : '';
+        if (cr.height > 200 || cr.top > 200) break;
+        toHide.push(cur);
         cur = cur.parentElement;
+      }
+      el.style.display = window.__ydbTopHidden ? 'none' : '';
+      for (var i = 0; i < toHide.length; i++) {
+        toHide[i].style.display = window.__ydbTopHidden ? 'none' : '';
       }
     } catch (e) {}
   };
