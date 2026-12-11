@@ -450,6 +450,9 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var qrSaveMessage: String?
     @Published var useDesktopUA = false
     @Published var barsVisible = false
+    /// 键盘是不是弹出来了（正在编辑格子）。键盘弹起时网页顶栏
+    /// 往下放回 0，不再往上贴，不然顶上的确定/撤回点不着。
+    @Published var isKeyboardVisible = false
     // 手机版和电脑版顶部的上移量各记各的，互不影响，存在手机里。
     // 两个模式的页面顶上结构不一样，一个数调不好两个，只能分开调。
     @Published var mobileTopOffset: CGFloat = {
@@ -652,14 +655,31 @@ final class WebViewModel: NSObject, ObservableObject {
         // 以前没登录会自动切电脑版扫码，现在不自动切了：要登录就
         // 点底栏“电脑版”过去扫，登录完再点“手机版”回来。
         loadDocument()
+        // 键盘弹起/收起：编辑格子时网页顶栏放回 0，不然顶上的
+        // 确定/撤回点不着；键盘收了再贴回调好的上移量。
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardWillShow),
+            name: UIResponder.keyboardWillShowNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardWillHide),
+            name: UIResponder.keyboardWillHideNotification, object: nil)
         // 登录框是点出来的，不会触发页面加载完成，所以轮询查登录状态。
         qrPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.checkLoginState()
         }
     }
 
+    @objc private func keyboardWillShow() {
+        if !isKeyboardVisible { isKeyboardVisible = true }
+    }
+
+    @objc private func keyboardWillHide() {
+        if isKeyboardVisible { isKeyboardVisible = false }
+    }
+
     deinit {
         qrPollTimer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
     }
 
     func loadDocument() {
@@ -952,7 +972,8 @@ struct ContentView: View {
                 DocWebView(model: model)
                     .ignoresSafeArea(edges: .bottom)
                     // 隐藏模式下网页顶栏往上贴：手机版和电脑版各用各的上移量。
-                    .padding(.top, model.barsVisible ? 0 : model.currentTopOffset)
+                    // 键盘弹起正在编辑格子时放回 0，让顶上的确定/撤回能点着。
+                    .padding(.top, model.barsVisible ? 0 : (model.isKeyboardVisible ? 0 : model.currentTopOffset))
                 if model.showWeChatTip {
                     VStack {
                         weChatTipCard
