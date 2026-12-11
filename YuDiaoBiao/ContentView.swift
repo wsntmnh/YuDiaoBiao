@@ -67,44 +67,42 @@ let chromeScript = """
       window.__ydbTopBar = bar;
     }
     if (bar) bar.style.display = window.__ydbTopHidden ? 'none' : '';
-    // 再把顶栏区整个收掉，免得留一大块空白（手机版才有这个顶栏区）。
-    window.__ydbApplyTopSection();
+    // 再把顶栏区的外壳逐层收掉，免得留一大块空白（手机版才有这个顶栏区）。
+    window.__ydbCollapseTopHeader();
   };
   window.__ydbSetTopHidden = function (h) {
     window.__ydbTopHidden = !!h;
     window.__ydbApplyTopHidden();
   };
-  // 手机版顶栏区：把“APP内打开”那一整块（包括它占的空白）整个收掉，
-  // 顶栏才和电脑版一样贴到上面。只在手机版有这块，电脑版没有这行字，找不到就不动。
-  window.__ydbTopSection = null;
-  window.__ydbFindTopSection = function () {
+  // 手机版顶栏区：从“APP内打开”那行往上逐层收掉只属于顶栏区的
+  // 祖先（顶栏区的外壳可能有自己的高度 / 内边距，只藏那一行
+  // 收不掉）。碰到工具栏（按钮多）或表格切换栏就停下，绝不
+  // 往上收到工具栏。只在手机版有这行字，电脑版找不到就不动。
+  window.__ydbCollapseTopHeader = function () {
     try {
       var r = document.evaluate("//*[contains(text(), 'APP内打开')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-      if (!r || r.snapshotLength === 0) return null;
+      if (!r || r.snapshotLength === 0) return;
       var el = r.snapshotItem(0);
-      var sec = el;
-      while (sec && sec.parentElement && sec.parentElement !== document.body) {
-        sec = sec.parentElement;
+      var bar = null;
+      var p = el;
+      for (var k = 0; k < 6 && p; k++) {
+        var b = p.getBoundingClientRect();
+        if (b.height >= 30 && b.height <= 110 && b.top < 160 && b.width > window.innerWidth * 0.5) { bar = p; break; }
+        p = p.parentElement;
       }
-      if (!sec || sec === document.body) return null;
-      var sr = sec.getBoundingClientRect();
-      if (sr.top > 160 || sr.height > 300) return null;
-      var t = sec.textContent || '';
-      if (t.indexOf('发运') !== -1 || t.indexOf('移库') !== -1) return null;
-      // 里面如果有多个按钮 / 链接（比如工具栏的房子、分享、菜单），就不是单纯的顶栏区，不动它。
-      var btns = sec.querySelectorAll('button, [role="button"], a');
-      if (btns.length > 3) return null;
-      return sec;
-    } catch (e) { return null; }
-  };
-  window.__ydbApplyTopSection = function () {
-    var sec = window.__ydbTopSection;
-    if (!sec || !document.contains(sec)) {
-      sec = window.__ydbFindTopSection();
-      window.__ydbTopSection = sec;
-    }
-    if (!sec) return;
-    sec.style.display = window.__ydbTopHidden ? 'none' : '';
+      if (!bar) return;
+      var cur = bar;
+      while (cur && cur !== document.body) {
+        var t = cur.textContent || '';
+        if (t.indexOf('发运') !== -1 || t.indexOf('移库') !== -1) break;
+        var btns = cur.querySelectorAll('button, [role="button"], a');
+        if (btns.length > 3) break;
+        var cr = cur.getBoundingClientRect();
+        if (cr.height > 200 || cr.top > 160) break;
+        cur.style.display = window.__ydbTopHidden ? 'none' : '';
+        cur = cur.parentElement;
+      }
+    } catch (e) {}
   };
 
   window.__ydbBottomHidden = true;
@@ -118,7 +116,8 @@ let chromeScript = """
         return t.indexOf('发运') !== -1 || t.indexOf('移库') !== -1 || t.indexOf('数据') !== -1;
       };
       var inBottom = function (r) {
-        return r.height >= 25 && r.height <= 130 && r.top >= vh * 0.5 && r.bottom <= vh * 0.97 && r.width < vw * 0.95;
+        // 底部按钮贴在屏幕最底边，底边可以到视口底（1.02），别卡在 0.97。
+        return r.height >= 20 && r.height <= 150 && r.top >= vh * 0.5 && r.bottom <= vh * 1.02 && r.width < vw * 0.98;
       };
       // 零、AI 按钮：直接找文字是 AI 的按钮。
       var btns = document.querySelectorAll('button, [role="button"], a');
@@ -137,14 +136,21 @@ let chromeScript = """
         }
       }
       // 一、采样底部区域的点，往上找 fixed / sticky / absolute 的小控件。
-      var ys = [0.62, 0.7, 0.78, 0.86, 0.93];
-      var xs = [0.08, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95];
+      // 采样点要探到最底边（0.97 / 0.99），AI 按钮和工具条都贴在底边。
+      var ys = [0.62, 0.7, 0.78, 0.86, 0.93, 0.97, 0.99];
+      var xs = [0.05, 0.08, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95];
       for (var i = 0; i < ys.length; i++) {
         for (var j = 0; j < xs.length; j++) {
           var el = document.elementFromPoint(vw * xs[j], vh * ys[i]);
           if (!el) continue;
           var p = el;
           for (var k = 0; k < 8 && p && p !== document.body; k++) {
+            // 先看这一层是不是装了多个图标的工具条容器（不管它定没定位）。
+            var rp0 = p.getBoundingClientRect();
+            if (inBottom(rp0) && !isTabBar(p.textContent || '')) {
+              var nC0 = p.querySelectorAll('button, [role="button"], svg, img').length;
+              if (nC0 >= 3) { add(p); break; }
+            }
             var pos = getComputedStyle(p).position;
             if (pos === 'fixed' || pos === 'sticky') {
               var r = p.getBoundingClientRect();
@@ -178,8 +184,8 @@ let chromeScript = """
       }
       // 三、编辑工具条：底部区域里装了多个按钮 / 图标的小容器。
       // （不管它是 fixed / sticky / absolute 还是跟随页面排布，
-      // 只要里面有多个按钮 / 图标、又在底部区域，就是浮动工具条。）
-      var ctrls = document.querySelectorAll('button, [role="button"], svg');
+      // 只要里面有多个按钮 / 图标 / 图片、又在底部区域，就是浮动工具条。）
+      var ctrls = document.querySelectorAll('button, [role="button"], svg, img');
       for (var bi = 0; bi < ctrls.length; bi++) {
         var ctrl = ctrls[bi];
         if (!inBottom(ctrl.getBoundingClientRect())) continue;
@@ -188,7 +194,7 @@ let chromeScript = """
         for (var kq = 0; kq < 4 && q && q !== document.body; kq++) {
           var rq = q.getBoundingClientRect();
           if (inBottom(rq)) {
-            var nCtrl = q.querySelectorAll('button, [role="button"], svg').length;
+            var nCtrl = q.querySelectorAll('button, [role="button"], svg, img').length;
             if (nCtrl >= 3 && !isTabBar(q.textContent || '')) { add(q); break; }
           }
           q = q.parentElement;
