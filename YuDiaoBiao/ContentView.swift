@@ -6,13 +6,21 @@ import WebKit
 /// 荣威预调表：内嵌 WKWebView 打开腾讯文档表格，登录在本 App 里完成。
 ///
 /// 微信登录只用扫码，不跳微信 App（跳转微信登录已删除）：
-/// - 登录框里的二维码内嵌在 iframe 里（open.weixin.qq.com），
+/// - 手机版登录页（login-mobile.html）根本没有二维码，点微信登录
+///   只会跳到微信小程序中转页（wxmpurl.cn），再点就进了微信，
+///   文档直接在微信里打开，回不来。所以 App 默认用电脑版 UA
+///   打开文档，腾讯就会给电脑版登录框，里面有扫码二维码。
+/// - 电脑版登录框里的二维码内嵌在 iframe 里（open.weixin.qq.com），
 ///   主页面地址一直是 docs.qq.com，所以轮询查 iframe 来判断扫码页。
 /// - iframe 是跨域的，主页面 JS 够不着里面的二维码图片，
 ///   保存二维码改成：给网页截图，用 Vision 找二维码、裁出来再存相册。
-/// - weixin:// 一律在网页里拦下，且已从跳转白名单里删掉，
-///   微信登录只走扫码，扫完直接在 App 里进文档。
+/// - weixin:// 和 wxmpurl.cn 一律在网页里拦下，微信登录只走扫码。
+/// - 登录后点底栏“手机版”切回手机版编辑（UA 切回默认，重新加载，
+///   登录态存在网页 Cookie 里，不会掉登录）。
 let documentURL = URL(string: "https://docs.qq.com/sheet/DTnZTUGhXdHpzS01x?tab=BB08J2")!
+
+/// 电脑版 Safari UA：让腾讯给电脑版页面，登录框里才有扫码二维码。
+let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
 final class WebViewModel: NSObject, ObservableObject {
     let webView: WKWebView
@@ -21,7 +29,9 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var canGoBack = false
     @Published var canGoForward = false
     @Published var showWeChatTip = false
+    @Published var showMobileLoginTip = false
     @Published var qrSaveMessage: String?
+    @Published var useDesktopUA = true
     private var tipDismissed = false
     private var qrPollTimer: Timer?
 
@@ -33,10 +43,12 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
+        // 默认电脑版 UA：登录框里才有扫码二维码。
+        webView.customUserAgent = desktopUserAgent
         loadDocument()
-        // 登录框是点出来的，不会触发页面加载完成，所以轮询查扫码 iframe。
+        // 登录框是点出来的，不会触发页面加载完成，所以轮询查登录状态。
         qrPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.checkForWeChatQR()
+            self?.checkLoginState()
         }
     }
 
@@ -55,18 +67,32 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.reload()
     }
 
+    /// 电脑版 / 手机版切换：改 UA 后重新加载，登录态存在 Cookie 里不会掉。
+    func toggleUserAgent() {
+        useDesktopUA.toggle()
+        webView.customUserAgent = useDesktopUA ? desktopUserAgent : nil
+        reload()
+    }
+
     func dismissWeChatTip() {
         tipDismissed = true
         showWeChatTip = false
     }
 
-    /// 查登录框里有没有微信扫码 iframe，有就弹出提示卡片。
-    private func checkForWeChatQR() {
-        guard !showWeChatTip, !tipDismissed else { return }
-        webView.evaluateJavaScript("!!document.querySelector('iframe[src*=\"open.weixin.qq.com\"]')") { [weak self] result, _ in
-            if result as? Bool == true {
-                self?.showWeChatTip = true
+    /// 轮询查登录状态：电脑版扫码 iframe 出现就弹提示卡片；
+    /// 万一进了手机版登录页，就弹手机版提示卡片。
+    private func checkLoginState() {
+        if !showWeChatTip, !tipDismissed {
+            webView.evaluateJavaScript("!!document.querySelector('iframe[src*=\"open.weixin.qq.com\"]')") { [weak self] result, _ in
+                if result as? Bool == true {
+                    self?.showWeChatTip = true
+                }
             }
+        }
+        if let url = webView.url?.absoluteString, url.contains("login-mobile.html") {
+            showMobileLoginTip = true
+        } else {
+            showMobileLoginTip = false
         }
     }
 
@@ -153,7 +179,7 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
         isLoading = false
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
-        checkForWeChatQR()
+        checkLoginState()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -176,6 +202,11 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
             decisionHandler(.cancel)
             return
         }
+        if url.host == "wxmpurl.cn" || url.host?.hasSuffix(".wxmpurl.cn") == true {
+            // 微信小程序中转短链页，点进去就进了微信，回不来；拦下留在 App 里。
+            decisionHandler(.cancel)
+            return
+        }
         if let scheme = url.scheme, ["mqq", "mqqapi"].contains(scheme) {
             UIApplication.shared.open(url)
             decisionHandler(.cancel)
@@ -192,6 +223,7 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let url = navigationAction.request.url else { return nil }
         if url.scheme == "weixin" { return nil }
+        if url.host == "wxmpurl.cn" || url.host?.hasSuffix(".wxmpurl.cn") == true { return nil }
         if let scheme = url.scheme, ["mqq", "mqqapi"].contains(scheme) {
             UIApplication.shared.open(url)
             return nil
@@ -221,6 +253,13 @@ struct ContentView: View {
                 if model.showWeChatTip {
                     VStack {
                         weChatTipCard
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
+                        Spacer()
+                    }
+                } else if model.showMobileLoginTip {
+                    VStack {
+                        mobileLoginTipCard
                             .padding(.horizontal, 12)
                             .padding(.top, 8)
                         Spacer()
@@ -258,6 +297,9 @@ struct ContentView: View {
                     }
                     .disabled(!model.canGoForward)
                     Spacer()
+                    Button { model.toggleUserAgent() } label: {
+                        Text(model.useDesktopUA ? "手机版" : "电脑版")
+                    }
                     Button { model.reload() } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -288,7 +330,7 @@ struct ContentView: View {
                     Image(systemName: "xmark")
                 }
             }
-            Text("微信登录只用扫码，不会跳到微信 App。用另一台手机的微信扫这个码，扫完直接在 App 里进文档。也可以保存二维码到相册，再到微信「扫一扫」→ 相册里选它；或点登录框里的“手机号”登录。")
+            Text("微信登录只用扫码，不会跳到微信 App。用另一台手机的微信扫这个码，扫完直接在 App 里进文档。也可以保存二维码到相册，再到微信「扫一扫」→ 相册里选它；或点登录框里的“手机号”登录。登录后点底栏“手机版”切换回手机版编辑。")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
             HStack(spacing: 12) {
@@ -302,6 +344,19 @@ struct ContentView: View {
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
+        }
+        .padding()
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(radius: 4)
+    }
+
+    private var mobileLoginTipCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("手机版登录页没有二维码")
+                .font(.headline)
+            Text("这个页面是手机版登录，微信登录会跳到微信去。建议点“手机号”登录，或点底栏“电脑版”切换到电脑版扫码登录。")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
         }
         .padding()
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
