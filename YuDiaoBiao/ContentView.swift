@@ -101,6 +101,30 @@ let chromeScript = """
       }
     } catch (e) {}
   };
+  // 把一个元素写成一行短字（标签.类名，宽x高@top，再跟两层祖先），
+  // 诊断里用，类名太长就截掉，免得弹窗塞不下。
+  window.__ydbDescribe = function (el) {
+    try {
+      var one = function (e) {
+        var s = e.tagName.toLowerCase();
+        if (e.className && typeof e.className === 'string' && e.className) {
+          s += '.' + e.className.split(' ').join('.').substring(0, 40);
+        }
+        if (e.id) s += '#' + String(e.id).substring(0, 20);
+        var b = e.getBoundingClientRect();
+        s += ' ' + Math.round(b.width) + 'x' + Math.round(b.height) + '@' + Math.round(b.top);
+        return s;
+      };
+      var s = one(el);
+      var p = el.parentElement, chain = [];
+      for (var i = 0; i < 2 && p && p !== document.body; i++) {
+        chain.push(one(p));
+        p = p.parentElement;
+      }
+      if (chain.length) s += ' < ' + chain.join(' < ');
+      return s;
+    } catch (e) { return '?'; }
+  };
   // 诊断：回一串文字，说明当前页面里到底有什么（iframe 几个、
   // “APP内打开”在不在、顶栏行找没找到、底部按钮找到几个）。
   window.__ydbDiagnose = function () {
@@ -109,12 +133,18 @@ let chromeScript = """
       out.push('iframe 数: ' + window.frames.length);
       var r = document.evaluate("//*[contains(text(), 'APP内打开')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
       out.push('APP内打开: ' + (r && r.snapshotLength > 0 ? '有' : '无'));
+      var tel = null;
+      try { tel = window.__ydbFindTextEl ? window.__ydbFindTextEl('APP内打开') : null; } catch (e) {}
+      out.push('顶栏字: ' + (tel ? window.__ydbDescribe(tel) : '无'));
       var bar = null;
       try { bar = window.__ydbFindTopBar ? window.__ydbFindTopBar() : null; } catch (e) {}
       out.push('顶栏行: ' + (bar ? ('找到，高 ' + Math.round(bar.getBoundingClientRect().height)) : '没找到'));
       var bars = [];
       try { bars = window.__ydbFindBottomBars ? window.__ydbFindBottomBars() : []; } catch (e) {}
       out.push('底部按钮: 找到 ' + bars.length + ' 个');
+      var hit = null;
+      try { hit = document.elementFromPoint(window.innerWidth * 0.5, window.innerHeight * 0.95); } catch (e) {}
+      out.push('底部命中: ' + (hit ? window.__ydbDescribe(hit) : '无'));
       out.push('页面高: ' + Math.round(document.body ? document.body.scrollHeight : 0) + '，视口高: ' + Math.round(window.innerHeight));
       return out.join('\\n');
     } catch (e) { return '诊断失败: ' + e; }
@@ -125,29 +155,25 @@ let chromeScript = """
     window.__ydbPropagate('__ydbSetTopHidden', !!h);
   };
   // 手机版顶栏区：从“APP内打开”那行往上逐层收掉只属于顶栏区的
-  // 祖先（顶栏区的外壳可能有自己的高度 / 内边距，只藏那一行
-  // 收不掉）。碰到工具栏（按钮多）或表格切换栏就停下，绝不
-  // 往上收到工具栏。只在手机版有这行字，电脑版找不到就不动。
+  // 祖先。1.1.8 的诊断证实手机版 0 个 iframe、“APP内打开”在、
+  // 但“顶栏行没找到”——之前要求先找到一个“条形”祖先（高
+  // 30~110、top<160、宽>一半），认不到就直接返回，什么都没藏。
+  // 现在不要求那个条形祖先了：先把这行字本身藏掉，再往上逐层
+  // 收，守住三条线就停（表格切换栏、按钮太多像工具栏、个头
+  // 太大或太靠下），绝不收到工具栏和表格。
   window.__ydbCollapseTopHeader = function () {
     try {
       var el = window.__ydbFindTextEl('APP内打开');
       if (!el) return;
-      var bar = null;
-      var p = el;
-      for (var k = 0; k < 6 && p; k++) {
-        var b = p.getBoundingClientRect();
-        if (b.height >= 30 && b.height <= 110 && b.top < 160 && b.width > window.innerWidth * 0.5) { bar = p; break; }
-        p = p.parentElement;
-      }
-      if (!bar) return;
-      var cur = bar;
-      while (cur && cur !== document.body) {
+      el.style.display = window.__ydbTopHidden ? 'none' : '';
+      var cur = el.parentElement;
+      for (var k = 0; k < 6 && cur && cur !== document.body; k++) {
         var t = cur.textContent || '';
         if (t.indexOf('发运') !== -1 || t.indexOf('移库') !== -1) break;
         var btns = cur.querySelectorAll('button, [role="button"], a');
         if (btns.length > 3) break;
         var cr = cur.getBoundingClientRect();
-        if (cr.height > 200 || cr.top > 160) break;
+        if (cr.height > 300 || cr.top > 200) break;
         cur.style.display = window.__ydbTopHidden ? 'none' : '';
         cur = cur.parentElement;
       }
@@ -281,6 +307,35 @@ let chromeScript = """
             p4 = p4.parentElement;
           }
         }
+      }
+      // 五、工具条：底部区域里，子元素里有多个“图标样”小方块
+      // （宽高都在 16~60、近似正方形、没字或只有一两个字）的
+      // 容器。1.1.8 的诊断证实手机版底部一个都认不到——那排
+      // 图标很可能不是 button / svg / img 标签，所以这次按
+      // 尺寸认，不管它是什么标签。图标可能包了一层，往里看一层。
+      var allEls = document.querySelectorAll('div, section, nav, footer, ul');
+      for (var ci = 0; ci < allEls.length; ci++) {
+        var cand = allEls[ci];
+        var rc = cand.getBoundingClientRect();
+        if (!inBottom(rc)) continue;
+        if (isTabBar(cand.textContent || '')) continue;
+        var icons = 0;
+        var kids = cand.children;
+        for (var ki = 0; ki < kids.length; ki++) {
+          var kd = kids[ki];
+          var kr = kd.getBoundingClientRect();
+          var kt = (kd.textContent || '').trim();
+          var iconLike = kr.width >= 16 && kr.width <= 60 && kr.height >= 16 && kr.height <= 60 && kt.length <= 2;
+          if (iconLike) { icons++; continue; }
+          var gkids = kd.children;
+          for (var gi = 0; gi < gkids.length; gi++) {
+            var gd = gkids[gi];
+            var gr = gd.getBoundingClientRect();
+            var gt = (gd.textContent || '').trim();
+            if (gr.width >= 16 && gr.width <= 60 && gr.height >= 16 && gr.height <= 60 && gt.length <= 2) { icons++; break; }
+          }
+        }
+        if (icons >= 3) add(cand);
       }
       return seen;
     } catch (e) { return []; }
