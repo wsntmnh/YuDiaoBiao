@@ -395,6 +395,10 @@ let chromeScript = """
       if (all.indexOf(grps[gi]) === -1) all.push(grps[gi]);
     }
     all = all.filter(function (el) { return document.contains(el); });
+    // 已经藏起来的就跳过，不量尺寸也不写样式：量尺寸会逼页面
+    // 重新排版，每秒量一次是加载变慢的原因之一；它们已经是
+    // 想要的状态，不用再动。
+    all = all.filter(function (el) { return el.style.display !== 'none'; });
     // 只藏小东西（高 <= 100），大容器一律不碰，免得收错整页。
     all = all.filter(function (el) { return el.getBoundingClientRect().height <= 100; });
     window.__ydbBottomBars = all;
@@ -409,15 +413,18 @@ let chromeScript = """
     window.__ydbApplyBottomHidden();
     window.__ydbPropagate('__ydbSetBottomHidden', !!h);
   };
-  // 这一帧自己先藏一次，再每秒补一次，免得只靠主页面定时器
+  // 这一帧自己先藏一次，再每 3 秒补一次，免得只靠主页面定时器
   // （跨域 iframe 收不到主页面那份）。能读到顶层窗口的状态
   // 就跟它走（同源 iframe 点“显示”也能回来），读不到就用
-  // 自己的（默认藏起来）。
+  // 自己的（默认藏起来）。3 秒够了：新出现的控件晚 3 秒再藏
+  // 不影响编辑；1 秒一跑又逼页面反复排版，加载和滚动都变慢。
+  // 切到后台时不跑，回来再说。
   try {
     window.__ydbApplyTopHidden();
     window.__ydbApplyBottomHidden();
     setInterval(function () {
       try {
+        if (document.hidden) return;
         try {
           if (typeof window.top.__ydbTopHidden === 'boolean') window.__ydbTopHidden = window.top.__ydbTopHidden;
           if (typeof window.top.__ydbBottomHidden === 'boolean') window.__ydbBottomHidden = window.top.__ydbBottomHidden;
@@ -425,7 +432,7 @@ let chromeScript = """
         window.__ydbApplyTopHidden();
         window.__ydbApplyBottomHidden();
       } catch (e) {}
-    }, 1000);
+    }, 3000);
   } catch (e) {}
 })();
 """
@@ -502,23 +509,24 @@ final class WebViewModel: NSObject, ObservableObject {
     }
 
     /// 轮询查登录状态：电脑版扫码 iframe 出现就弹提示卡片；
-    /// 万一进了手机版登录页，就弹手机版提示卡片；
-    /// 顺带把网页顶栏和底部浮动按钮按当前状态藏好 / 显示出来。
+    /// 万一进了手机版登录页，就弹手机版提示卡片。
+    /// 每秒只做一次 URL 字符串判断，不再每秒往网页里桥三次：
+    /// 扫码 iframe 只在登录页才查（进了表格就不用查了），
+    /// 藏/恢复由网页里的 3 秒定时器自己补，导航完成和点
+    /// “显示/隐藏”时 Swift 各调一次就够了。
     private func checkLoginState() {
-        if !showWeChatTip, !tipDismissed {
+        let urlString = webView.url?.absoluteString ?? ""
+        if !showWeChatTip, !tipDismissed, urlString.contains("login") {
             webView.evaluateJavaScript("!!document.querySelector('iframe[src*=\"open.weixin.qq.com\"]')") { [weak self] result, _ in
                 if result as? Bool == true {
                     self?.showWeChatTip = true
                 }
             }
         }
-        if let url = webView.url?.absoluteString, url.contains("login-mobile.html") {
-            showMobileLoginTip = true
-        } else {
-            showMobileLoginTip = false
+        let mobileLogin = urlString.contains("login-mobile.html")
+        if showMobileLoginTip != mobileLogin {
+            showMobileLoginTip = mobileLogin
         }
-        webView.evaluateJavaScript("window.__ydbApplyTopHidden && window.__ydbApplyTopHidden()")
-        webView.evaluateJavaScript("window.__ydbApplyBottomHidden && window.__ydbApplyBottomHidden()")
     }
 
     /// 把屏幕上的微信登录二维码保存到相册。
@@ -605,6 +613,9 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
         checkLoginState()
+        // 导航完成时各藏一次（一次性的，不进每秒轮询）。
+        webView.evaluateJavaScript("window.__ydbApplyTopHidden && window.__ydbApplyTopHidden()")
+        webView.evaluateJavaScript("window.__ydbApplyBottomHidden && window.__ydbApplyBottomHidden()")
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
