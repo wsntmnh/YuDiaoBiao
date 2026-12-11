@@ -20,18 +20,24 @@ import WebKit
 ///
 /// 显示区域：顶栏（标题）和底栏平时都藏起来，表格多看几行。
 /// 右下角留一个“显示”按钮，点它顶栏底栏就出来，底栏里点“隐藏”
-/// 就再藏起来。网页里的腾讯文档顶栏（“APP内打开”那一行）也跟着
-/// 一起藏 / 一起出来，用注入的 JS 按文字找到那一行再隐藏。
+/// 就再藏起来。网页里的腾讯文档顶栏（“APP内打开”那一行）和
+/// 底部的浮动按钮（AI 按钮、编辑工具条）也跟着一起藏 / 一起出来，
+/// 用注入的 JS 找到再隐藏；底部的表格切换栏（发运 / 移库…）不动。
+/// 网页顶部留出状态栏的位置，顶栏不会被刘海 / 灵动岛盖住。
 let documentURL = URL(string: "https://docs.qq.com/sheet/DTnZTUGhXdHpzS01x?tab=BB08J2")!
 
 /// 电脑版 Safari UA：让腾讯给电脑版页面，登录框里才有扫码二维码。
 let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
-/// 藏 / 显示网页里的腾讯文档顶栏（“APP内打开”那一行）。
-/// 按按钮文字找到那一行，再往上找到高度像顶栏的祖先元素；
-/// 找不到就什么都不做，不会动表格。顶栏状态存在
-/// window.__ydbTopHidden 里，Swift 每秒调一次 apply 补上。
-let topBarScript = """
+/// 藏 / 显示网页里的顶栏和底部浮动按钮。
+/// 顶栏：按“APP内打开”按钮文字找到那一行，再往上找到高度像顶栏
+/// 的祖先元素；找不到就什么都不做，不会动表格。
+/// 底部浮动按钮（AI 按钮、编辑工具条）：它们是贴在底部上方、
+/// 盖在表格上的 fixed 浮动控件。采样底部区域的点，往上找 fixed
+/// 的小控件；再按文字 “AI” 单独找 AI 按钮。底部的表格切换栏
+/// （发运 / 移库…）在最底下，不动它。状态存在 window.__ydbTopHidden /
+/// window.__ydbBottomHidden 里，Swift 每秒调一次 apply 补上。
+let chromeScript = """
 (function () {
   window.__ydbTopHidden = true;
   window.__ydbTopBar = null;
@@ -62,6 +68,71 @@ let topBarScript = """
     window.__ydbTopHidden = !!h;
     window.__ydbApplyTopHidden();
   };
+
+  window.__ydbBottomHidden = true;
+  window.__ydbBottomBars = [];
+  window.__ydbFindBottomBars = function () {
+    try {
+      var vh = window.innerHeight, vw = window.innerWidth;
+      var seen = [];
+      var add = function (el) { if (el && seen.indexOf(el) === -1) seen.push(el); };
+      var isTabBar = function (t) {
+        return t.indexOf('发运') !== -1 || t.indexOf('移库') !== -1 || t.indexOf('数据') !== -1;
+      };
+      // 一、采样底部区域的点，往上找 fixed 的小控件。
+      var ys = [0.62, 0.7, 0.78, 0.86, 0.93];
+      var xs = [0.08, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95];
+      for (var i = 0; i < ys.length; i++) {
+        for (var j = 0; j < xs.length; j++) {
+          var el = document.elementFromPoint(vw * xs[j], vh * ys[i]);
+          if (!el) continue;
+          var p = el;
+          for (var k = 0; k < 6 && p && p !== document.body; k++) {
+            if (getComputedStyle(p).position === 'fixed') {
+              var r = p.getBoundingClientRect();
+              if (r.height >= 25 && r.height <= 130 && r.top >= vh * 0.5 && r.bottom <= vh * 0.97 && r.width < vw * 0.95) {
+                if (!isTabBar(p.textContent || '')) add(p);
+              }
+              break;
+            }
+            p = p.parentElement;
+          }
+        }
+      }
+      // 二、按文字 “AI” 单独找 AI 按钮。
+      var ai = document.evaluate("//*[normalize-space(text())='AI']", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      for (var m = 0; ai && m < ai.snapshotLength; m++) {
+        var q = ai.snapshotItem(m);
+        for (var n = 0; n < 5 && q && q !== document.body; n++) {
+          var rb = q.getBoundingClientRect();
+          if (rb.height >= 25 && rb.height <= 130 && rb.width <= 200 && rb.top >= vh * 0.5 && rb.bottom <= vh * 0.97) {
+            add(q);
+            break;
+          }
+          q = q.parentElement;
+        }
+      }
+      return seen;
+    } catch (e) { return []; }
+  };
+  window.__ydbApplyBottomHidden = function () {
+    var bars = window.__ydbBottomBars || [];
+    var alive = bars.length > 0;
+    for (var i = 0; i < bars.length; i++) {
+      if (!document.contains(bars[i])) { alive = false; break; }
+    }
+    if (!alive) {
+      bars = window.__ydbFindBottomBars();
+      window.__ydbBottomBars = bars;
+    }
+    for (var j = 0; j < bars.length; j++) {
+      bars[j].style.display = window.__ydbBottomHidden ? 'none' : '';
+    }
+  };
+  window.__ydbSetBottomHidden = function (h) {
+    window.__ydbBottomHidden = !!h;
+    window.__ydbApplyBottomHidden();
+  };
 })();
 """
 
@@ -83,7 +154,7 @@ final class WebViewModel: NSObject, ObservableObject {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.userContentController.addUserScript(
-            WKUserScript(source: topBarScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+            WKUserScript(source: chromeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
@@ -120,10 +191,11 @@ final class WebViewModel: NSObject, ObservableObject {
         reload()
     }
 
-    /// 顶栏和底栏一起显示 / 隐藏；网页里的腾讯文档顶栏也跟着一起。
+    /// 顶栏和底栏一起显示 / 隐藏；网页里的腾讯文档顶栏和底部浮动按钮也跟着一起。
     func setBarsVisible(_ visible: Bool) {
         barsVisible = visible
         webView.evaluateJavaScript("window.__ydbSetTopHidden && window.__ydbSetTopHidden(\(!visible))")
+        webView.evaluateJavaScript("window.__ydbSetBottomHidden && window.__ydbSetBottomHidden(\(!visible))")
     }
 
     func dismissWeChatTip() {
@@ -133,7 +205,7 @@ final class WebViewModel: NSObject, ObservableObject {
 
     /// 轮询查登录状态：电脑版扫码 iframe 出现就弹提示卡片；
     /// 万一进了手机版登录页，就弹手机版提示卡片；
-    /// 顺带把网页顶栏按当前状态藏好 / 显示出来。
+    /// 顺带把网页顶栏和底部浮动按钮按当前状态藏好 / 显示出来。
     private func checkLoginState() {
         if !showWeChatTip, !tipDismissed {
             webView.evaluateJavaScript("!!document.querySelector('iframe[src*=\"open.weixin.qq.com\"]')") { [weak self] result, _ in
@@ -148,6 +220,7 @@ final class WebViewModel: NSObject, ObservableObject {
             showMobileLoginTip = false
         }
         webView.evaluateJavaScript("window.__ydbApplyTopHidden && window.__ydbApplyTopHidden()")
+        webView.evaluateJavaScript("window.__ydbApplyBottomHidden && window.__ydbApplyBottomHidden()")
     }
 
     /// 把屏幕上的微信登录二维码保存到相册。
@@ -303,7 +376,7 @@ struct ContentView: View {
         NavigationStack {
             ZStack {
                 DocWebView(model: model)
-                    .ignoresSafeArea()
+                    .ignoresSafeArea(edges: .bottom)
                 if model.showWeChatTip {
                     VStack {
                         weChatTipCard
