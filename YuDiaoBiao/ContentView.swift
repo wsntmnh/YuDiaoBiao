@@ -5,18 +5,19 @@ import WebKit
 
 /// 荣威预调表：内嵌 WKWebView 打开腾讯文档表格，登录在本 App 里完成。
 ///
-/// 微信登录只用扫码，不跳微信 App（跳转微信登录已删除）：
-/// - 手机版登录页（login-mobile.html）根本没有二维码，点微信登录
-///   只会跳到微信小程序中转页（wxmpurl.cn），再点就进了微信，
-///   文档直接在微信里打开，回不来。所以 App 默认用电脑版 UA
-///   打开文档，腾讯就会给电脑版登录框，里面有扫码二维码。
-/// - 电脑版登录框里的二维码内嵌在 iframe 里（open.weixin.qq.com），
-///   主页面地址一直是 docs.qq.com，所以轮询查 iframe 来判断扫码页。
-/// - iframe 是跨域的，主页面 JS 够不着里面的二维码图片，
-///   保存二维码改成：给网页截图，用 Vision 找二维码、裁出来再存相册。
-/// - weixin:// 和 wxmpurl.cn 一律在网页里拦下，微信登录只走扫码。
-/// - 登录后点底栏“手机版”切回手机版编辑（UA 切回默认，重新加载，
-///   登录态存在网页 Cookie 里，不会掉登录）。
+/// 打开默认进手机版（手机版编辑顺手）。手机版登录页
+/// （login-mobile.html）根本没有二维码，点微信登录只会跳到
+/// 微信小程序中转页（wxmpurl.cn），再点就进了微信，文档直接在
+/// 微信里打开，回不来。所以打开时如果还没登录，会自动切到电脑版，
+/// 腾讯就会给电脑版登录框，里面有扫码二维码；微信登录只用扫码，
+/// 不跳微信 App。登录后点底栏“手机版”切回手机版编辑
+/// （UA 切回默认，重新加载，登录态存在网页 Cookie 里，不会掉登录）。
+///
+/// 电脑版登录框里的二维码内嵌在 iframe 里（open.weixin.qq.com），
+/// 主页面地址一直是 docs.qq.com，所以轮询查 iframe 来判断扫码页。
+/// iframe 是跨域的，主页面 JS 够不着里面的二维码图片，
+/// 保存二维码改成：给网页截图，用 Vision 找二维码、裁出来再存相册。
+/// weixin:// 和 wxmpurl.cn 一律在网页里拦下，微信登录只走扫码。
 ///
 /// 显示区域：顶栏（标题）和底栏平时都藏起来，表格多看几行。
 /// 右下角留一个“显示”按钮，点它顶栏底栏就出来，底栏里点“隐藏”
@@ -33,8 +34,9 @@ let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWeb
 /// 顶栏：按“APP内打开”按钮文字找到那一行，再往上找到高度像顶栏
 /// 的祖先元素；找不到就什么都不做，不会动表格。
 /// 底部浮动按钮（AI 按钮、编辑工具条）：它们是贴在底部上方、
-/// 盖在表格上的 fixed 浮动控件。采样底部区域的点，往上找 fixed
-/// 的小控件；再按文字 “AI” 单独找 AI 按钮。底部的表格切换栏
+/// 盖在表格上的浮动控件。采样底部区域的点，往上找 fixed 或
+/// absolute 的小控件（absolute 的还要带按钮 / 图标、避免藏到
+/// 表格单元格）；再按文字 “AI” 单独找 AI 按钮。底部的表格切换栏
 /// （发运 / 移库…）在最底下，不动它。状态存在 window.__ydbTopHidden /
 /// window.__ydbBottomHidden 里，Swift 每秒调一次 apply 补上。
 let chromeScript = """
@@ -79,7 +81,7 @@ let chromeScript = """
       var isTabBar = function (t) {
         return t.indexOf('发运') !== -1 || t.indexOf('移库') !== -1 || t.indexOf('数据') !== -1;
       };
-      // 一、采样底部区域的点，往上找 fixed 的小控件。
+      // 一、采样底部区域的点，往上找 fixed / absolute 的小控件。
       var ys = [0.62, 0.7, 0.78, 0.86, 0.93];
       var xs = [0.08, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95];
       for (var i = 0; i < ys.length; i++) {
@@ -87,13 +89,18 @@ let chromeScript = """
           var el = document.elementFromPoint(vw * xs[j], vh * ys[i]);
           if (!el) continue;
           var p = el;
-          for (var k = 0; k < 6 && p && p !== document.body; k++) {
-            if (getComputedStyle(p).position === 'fixed') {
-              var r = p.getBoundingClientRect();
-              if (r.height >= 25 && r.height <= 130 && r.top >= vh * 0.5 && r.bottom <= vh * 0.97 && r.width < vw * 0.95) {
-                if (!isTabBar(p.textContent || '')) add(p);
-              }
+          for (var k = 0; k < 8 && p && p !== document.body; k++) {
+            var r = p.getBoundingClientRect();
+            var pos = getComputedStyle(p).position;
+            var inRegion = r.height >= 25 && r.height <= 130 && r.top >= vh * 0.5 && r.bottom <= vh * 0.97 && r.width < vw * 0.95;
+            if (pos === 'fixed') {
+              if (inRegion && !isTabBar(p.textContent || '')) add(p);
               break;
+            }
+            if (inRegion && pos === 'absolute') {
+              var hasControl = p.querySelector('button, svg, img') !== null;
+              var txt = (p.textContent || '').trim();
+              if ((hasControl || txt === 'AI') && !isTabBar(txt)) { add(p); break; }
             }
             p = p.parentElement;
           }
@@ -145,10 +152,12 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var showWeChatTip = false
     @Published var showMobileLoginTip = false
     @Published var qrSaveMessage: String?
-    @Published var useDesktopUA = true
+    @Published var useDesktopUA = false
     @Published var barsVisible = false
     private var tipDismissed = false
     private var qrPollTimer: Timer?
+    private var hasAutoSwitchedToDesktop = false
+    private var autoSwitchTries = 0
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -160,8 +169,7 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
-        // 默认电脑版 UA：登录框里才有扫码二维码。
-        webView.customUserAgent = desktopUserAgent
+        // 默认手机版 UA（不设置 customUserAgent）；没登录时再自动切电脑版扫码登录。
         loadDocument()
         // 登录框是点出来的，不会触发页面加载完成，所以轮询查登录状态。
         qrPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -176,11 +184,13 @@ final class WebViewModel: NSObject, ObservableObject {
     func loadDocument() {
         errorMessage = nil
         isLoading = true
+        autoSwitchTries = 0
         webView.load(URLRequest(url: documentURL))
     }
 
     func reload() {
         errorMessage = nil
+        autoSwitchTries = 0
         webView.reload()
     }
 
@@ -203,6 +213,23 @@ final class WebViewModel: NSObject, ObservableObject {
         showWeChatTip = false
     }
 
+    /// 没登录时自动切到电脑版（手机版登录页没有二维码，只有电脑版能扫码）。
+    /// 只在打开时没登录的情况下触发一次；登录后用户自己用底栏切换。
+    private func maybeAutoSwitchToDesktopForLogin() {
+        guard !useDesktopUA, !hasAutoSwitchedToDesktop, autoSwitchTries < 5 else { return }
+        guard let url = webView.url?.absoluteString, url.contains("/sheet/") else { return }
+        autoSwitchTries += 1
+        webView.evaluateJavaScript("!!document.evaluate(\"//*[contains(text(), '立即登录')]\", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null).snapshotLength") { [weak self] result, _ in
+            guard let self else { return }
+            if result as? Bool == true, !self.useDesktopUA, !self.hasAutoSwitchedToDesktop {
+                self.hasAutoSwitchedToDesktop = true
+                self.useDesktopUA = true
+                self.webView.customUserAgent = desktopUserAgent
+                self.reload()
+            }
+        }
+    }
+
     /// 轮询查登录状态：电脑版扫码 iframe 出现就弹提示卡片；
     /// 万一进了手机版登录页，就弹手机版提示卡片；
     /// 顺带把网页顶栏和底部浮动按钮按当前状态藏好 / 显示出来。
@@ -221,6 +248,7 @@ final class WebViewModel: NSObject, ObservableObject {
         }
         webView.evaluateJavaScript("window.__ydbApplyTopHidden && window.__ydbApplyTopHidden()")
         webView.evaluateJavaScript("window.__ydbApplyBottomHidden && window.__ydbApplyBottomHidden()")
+        maybeAutoSwitchToDesktopForLogin()
     }
 
     /// 把屏幕上的微信登录二维码保存到相册。
@@ -306,6 +334,7 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
         isLoading = false
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
+        autoSwitchTries = 0
         checkLoginState()
     }
 
