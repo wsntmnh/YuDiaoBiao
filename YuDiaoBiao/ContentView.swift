@@ -69,10 +69,45 @@ let chromeScript = """
     if (bar) bar.style.display = window.__ydbTopHidden ? 'none' : '';
     // 再把顶栏区的外壳逐层收掉，免得留一大块空白（手机版才有这个顶栏区）。
     window.__ydbCollapseTopHeader();
+    // 也做到 iframe 里一份。
+    window.__ydbPropagate('__ydbApplyTopHidden');
+  };
+  // 把同一个操作也做到同源的 iframe 里（编辑器可能装在 iframe 里，
+  // 主页面那份代码看不到它）。跨域的 iframe 会抛错，直接跳过。
+  // 往下传，不往上传，不会死循环。
+  window.__ydbPropagate = function (fnName, arg) {
+    try {
+      var frs = window.frames;
+      for (var i = 0; i < frs.length; i++) {
+        try {
+          var f = frs[i];
+          if (f && typeof f[fnName] === 'function') f[fnName](arg);
+        } catch (e) {}
+      }
+    } catch (e) {}
+  };
+  // 诊断：回一串文字，说明当前页面里到底有什么（iframe 几个、
+  // “APP内打开”在不在、顶栏行找没找到、底部按钮找到几个）。
+  window.__ydbDiagnose = function () {
+    try {
+      var out = [];
+      out.push('iframe 数: ' + window.frames.length);
+      var r = document.evaluate("//*[contains(text(), 'APP内打开')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      out.push('APP内打开: ' + (r && r.snapshotLength > 0 ? '有' : '无'));
+      var bar = null;
+      try { bar = window.__ydbFindTopBar ? window.__ydbFindTopBar() : null; } catch (e) {}
+      out.push('顶栏行: ' + (bar ? ('找到，高 ' + Math.round(bar.getBoundingClientRect().height)) : '没找到'));
+      var bars = [];
+      try { bars = window.__ydbFindBottomBars ? window.__ydbFindBottomBars() : []; } catch (e) {}
+      out.push('底部按钮: 找到 ' + bars.length + ' 个');
+      out.push('页面高: ' + Math.round(document.body ? document.body.scrollHeight : 0) + '，视口高: ' + Math.round(window.innerHeight));
+      return out.join('\n');
+    } catch (e) { return '诊断失败: ' + e; }
   };
   window.__ydbSetTopHidden = function (h) {
     window.__ydbTopHidden = !!h;
     window.__ydbApplyTopHidden();
+    window.__ydbPropagate('__ydbSetTopHidden', !!h);
   };
   // 手机版顶栏区：从“APP内打开”那行往上逐层收掉只属于顶栏区的
   // 祖先（顶栏区的外壳可能有自己的高度 / 内边距，只藏那一行
@@ -217,10 +252,13 @@ let chromeScript = """
     for (var j = 0; j < all.length; j++) {
       all[j].style.display = window.__ydbBottomHidden ? 'none' : '';
     }
+    // 也做到 iframe 里一份。
+    window.__ydbPropagate('__ydbApplyBottomHidden');
   };
   window.__ydbSetBottomHidden = function (h) {
     window.__ydbBottomHidden = !!h;
     window.__ydbApplyBottomHidden();
+    window.__ydbPropagate('__ydbSetBottomHidden', !!h);
   };
 })();
 """
@@ -245,7 +283,7 @@ final class WebViewModel: NSObject, ObservableObject {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.userContentController.addUserScript(
-            WKUserScript(source: chromeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+            WKUserScript(source: chromeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
@@ -485,6 +523,21 @@ struct DocWebView: UIViewRepresentable {
 
 struct ContentView: View {
     @StateObject private var model = WebViewModel()
+    @State private var showDiagnose = false
+    @State private var diagnoseText = ""
+
+    /// 点底栏版本号，跑一次页面诊断（iframe 几个、“APP内打开”
+    /// 在不在、顶栏行找没找到、底部按钮找到几个），弹出来看。
+    private func runDiagnose() {
+        model.webView.evaluateJavaScript("window.__ydbDiagnose && window.__ydbDiagnose()") { result, _ in
+            if let s = result as? String, !s.isEmpty {
+                diagnoseText = s
+            } else {
+                diagnoseText = "诊断没跑出来（页面还没加载完，或脚本没注入）"
+            }
+            showDiagnose = true
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -552,6 +605,11 @@ struct ContentView: View {
                 bottomToolbar
             }
         }
+        .alert("页面诊断", isPresented: $showDiagnose) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(diagnoseText)
+        }
     }
 
     private var titleBar: some View {
@@ -590,6 +648,7 @@ struct ContentView: View {
             Text(appVersion)
                 .font(.caption2)
                 .foregroundColor(.secondary)
+                .onTapGesture { runDiagnose() }
         }
         .padding(.horizontal, 12)
         .frame(height: 44)
