@@ -452,11 +452,11 @@ final class WebViewModel: NSObject, ObservableObject {
     // 两个模式的页面顶上结构不一样，一个数调不好两个，只能分开调。
     @Published var mobileTopOffset: CGFloat = {
         UserDefaults.standard.object(forKey: "ydb_mobile_top_offset") != nil
-            ? CGFloat(UserDefaults.standard.double(forKey: "ydb_mobile_top_offset")) : -30
+            ? CGFloat(UserDefaults.standard.double(forKey: "ydb_mobile_top_offset")) : -55
     }()
     @Published var desktopTopOffset: CGFloat = {
         UserDefaults.standard.object(forKey: "ydb_desktop_top_offset") != nil
-            ? CGFloat(UserDefaults.standard.double(forKey: "ydb_desktop_top_offset")) : -30
+            ? CGFloat(UserDefaults.standard.double(forKey: "ydb_desktop_top_offset")) : -15
     }()
     /// 当前模式的顶部上移量（负数是往上贴）。
     var currentTopOffset: CGFloat { useDesktopUA ? desktopTopOffset : mobileTopOffset }
