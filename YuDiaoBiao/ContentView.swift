@@ -413,6 +413,31 @@ let chromeScript = """
     window.__ydbApplyBottomHidden();
     window.__ydbPropagate('__ydbSetBottomHidden', !!h);
   };
+  // 双击格子粘常用字：网页自己的双击事件 + 触摸双击都听，
+  // 收到就告诉 App 去粘（App 那边 1 秒内只粘一次，不会粘两遍）。
+  // 不用 App 的手势去拦双击：1.3.9 那样会闪退。
+  // 触摸双击只认同一位置（30px 内、350ms 内）的两下，
+  // 快速点不同格子不会误触发。
+  try {
+    document.addEventListener('dblclick', function () {
+      try { window.webkit.messageHandlers.ydbPaste.postMessage('tap'); } catch (e) {}
+    });
+    var __ydbLastTouch = null;
+    document.addEventListener('touchend', function (ev) {
+      var now = Date.now();
+      var t = ev.changedTouches && ev.changedTouches[0];
+      var x = t ? t.clientX : 0;
+      var y = t ? t.clientY : 0;
+      if (__ydbLastTouch && (now - __ydbLastTouch.time < 350)) {
+        var dx = x - __ydbLastTouch.x;
+        var dy = y - __ydbLastTouch.y;
+        if (dx * dx + dy * dy < 900) {
+          try { window.webkit.messageHandlers.ydbPaste.postMessage('tap'); } catch (e) {}
+        }
+      }
+      __ydbLastTouch = { time: now, x: x, y: y };
+    }, { passive: true });
+  } catch (e) {}
   // 这一帧自己先藏一次，再每 3 秒补一次，免得只靠主页面定时器
   // （跨域 iframe 收不到主页面那份）。能读到顶层窗口的状态
   // 就跟它走（同源 iframe 点“显示”也能回来），读不到就用
@@ -437,7 +462,7 @@ let chromeScript = """
 })();
 """
 
-final class WebViewModel: NSObject, ObservableObject {
+final class WebViewModel: NSObject, ObservableObject, WKScriptMessageHandler {
     let webView: WKWebView
     @Published var isLoading = true
     @Published var errorMessage: String?
@@ -490,16 +515,25 @@ final class WebViewModel: NSObject, ObservableObject {
     func selectCommonPhrase(_ phrase: String) {
         currentPhrase = phrase
     }
-    /// 双击格子：等表格自己进编辑模式，编辑框出来后再把
+    /// 网页里双击格子：等表格自己进编辑模式，编辑框出来后再把
     /// 当前常用字插进去。还没建常用字就打开常用字页去建一个。
+    /// 网页双击和触摸双击可能同时报上来，1 秒内只粘一次。
+    private var lastPasteRequest = Date.distantPast
     func pasteCurrentPhrase() {
+        let now = Date()
+        if now.timeIntervalSince(lastPasteRequest) < 1.0 { return }
+        lastPasteRequest = now
         guard let phrase = currentPhrase, !phrase.isEmpty else {
             showCommonPhrases = true
             return
         }
-        // 双击震一下，让用户知道双击被认出来了。
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         attemptInsert(phrase, attempt: 1)
+    }
+    /// 网页发来的双击消息（ydbPaste），收到就去粘常用字。
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "ydbPaste" {
+            pasteCurrentPhrase()
+        }
     }
     /// 第 1 次等 0.6 秒让编辑框出来，之后每次再等 0.6 秒，最多试 3 次。
     private func attemptInsert(_ text: String, attempt: Int) {
@@ -607,10 +641,6 @@ final class WebViewModel: NSObject, ObservableObject {
             }
         }
     }
-    @objc private func handleDoubleTap() {
-        pasteCurrentPhrase()
-    }
-
     private var tipDismissed = false
     private var qrPollTimer: Timer?
 
@@ -624,14 +654,9 @@ final class WebViewModel: NSObject, ObservableObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
-        // 双击格子粘常用字：不拦住这次触摸，表格自己还能进编辑模式。
-        // 允许和网页自己的手势同时认出来，不然网页的双击会把
-        // 这个双击顶掉，导致双击根本没反应。
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
-        doubleTap.numberOfTapsRequired = 2
-        doubleTap.cancelsTouchesInView = false
-        doubleTap.delegate = self
-        webView.addGestureRecognizer(doubleTap)
+        // 网页里双击格子会发 ydbPaste 消息过来（见 chromeScript
+        // 里 dblclick / touchend 监听），App 收到就去粘常用字。
+        webView.configuration.userContentController.add(self, name: "ydbPaste")
         // 网页顶部不要再加一次安全区内边距：网页框已经在状态栏下面了，
         // 再加一次会让顶栏下面多出一大块空白。
         webView.scrollView.contentInsetAdjustmentBehavior = .never
@@ -775,14 +800,6 @@ final class WebViewModel: NSObject, ObservableObject {
                 self.qrSaveMessage = "保存失败，请检查相册权限后重试"
             }
         }
-    }
-}
-
-// 双击手势要和网页自己的手势同时认出来，不然网页的双击
-// 会把这个双击顶掉，导致双击根本没反应。
-extension WebViewModel: UIGestureRecognizerDelegate {
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        return true
     }
 }
 
