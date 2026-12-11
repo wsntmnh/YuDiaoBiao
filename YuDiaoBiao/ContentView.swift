@@ -460,17 +460,6 @@ final class WebViewModel: NSObject, ObservableObject {
     }()
     /// 当前模式的顶部上移量（负数是往上贴）。
     var currentTopOffset: CGFloat { useDesktopUA ? desktopTopOffset : mobileTopOffset }
-    /// 微调当前模式的顶部上移量（点一次 5pt），只改当前模式，另一个不动。
-    func adjustTopOffset(by delta: CGFloat) {
-        let next = min(0, max(-80, currentTopOffset + delta))
-        if useDesktopUA {
-            desktopTopOffset = next
-            UserDefaults.standard.set(next, forKey: "ydb_desktop_top_offset")
-        } else {
-            mobileTopOffset = next
-            UserDefaults.standard.set(next, forKey: "ydb_mobile_top_offset")
-        }
-    }
     private var tipDismissed = false
     private var qrPollTimer: Timer?
 
@@ -727,8 +716,7 @@ struct ContentView: View {
             ZStack {
                 DocWebView(model: model)
                     .ignoresSafeArea(edges: .bottom)
-                    // 隐藏模式下网页顶栏往上贴：手机版和电脑版各用各的上移量，
-                    // 底栏“顶部”那里可以分别微调，互不影响。
+                    // 隐藏模式下网页顶栏往上贴：手机版和电脑版各用各的上移量。
                     .padding(.top, model.barsVisible ? 0 : model.currentTopOffset)
                 if model.showWeChatTip {
                     VStack {
@@ -826,20 +814,6 @@ struct ContentView: View {
                 Image(systemName: "square.and.arrow.up")
             }
             Button("隐藏") { model.setBarsVisible(false) }
-            // 顶部微调：只调当前模式（手机版 / 电脑版），点一次 5pt，
-            // 负数是往上贴，正数是往下放；数值存在手机里，下次打开还在。
-            HStack(spacing: 2) {
-                Button { model.adjustTopOffset(by: -5) } label: {
-                    Image(systemName: "minus")
-                }
-                Text("顶部 \(Int(model.currentTopOffset))")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .frame(minWidth: 44)
-                Button { model.adjustTopOffset(by: 5) } label: {
-                    Image(systemName: "plus")
-                }
-            }
             Text(appVersion)
                 .font(.caption2)
                 .foregroundColor(.secondary)
