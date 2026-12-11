@@ -1,0 +1,57 @@
+#!/bin/bash
+# build-ipa.sh — build 荣威预调表 YuDiaoBiao-iOS (single app target) unsigned and
+# package it as an unsigned IPA.
+#
+# Usage: bash scripts/build-ipa.sh  (run from the repo root)
+# Output: build/YuDiaoBiao-unsigned.ipa
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+echo "=== Build unit tests (compile check; no simulator on this runner) ==="
+mkdir -p build
+if ! xcodebuild build-for-testing -project YuDiaoBiao.xcodeproj \
+  -scheme YuDiaoBiao \
+  -configuration Debug \
+  -sdk iphoneos \
+  -derivedDataPath build/dd-test \
+  CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGN_IDENTITY="" \
+  > build/test-build.log 2>&1; then
+  echo "❌ 测试编译失败，错误如下："
+  grep -B3 -A8 -E "error:" build/test-build.log | head -150
+  exit 1
+fi
+tail -5 build/test-build.log
+
+echo "=== Build (unsigned app bundle, Release) ==="
+xcodebuild -project YuDiaoBiao.xcodeproj \
+  -scheme YuDiaoBiao \
+  -configuration Release \
+  -sdk iphoneos \
+  -derivedDataPath build/dd \
+  CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGN_IDENTITY="" \
+  build
+
+echo "=== Package Payload ==="
+APP_PATH="build/dd/Build/Products/Release-iphoneos/YuDiaoBiao.app"
+if [ ! -d "$APP_PATH" ]; then
+  echo "❌ 找不到 $APP_PATH"
+  exit 1
+fi
+mkdir -p build/Payload
+rm -rf build/Payload/YuDiaoBiao.app
+cp -R "$APP_PATH" build/Payload/
+# LSApplicationQueriesSchemes（微信 / QQ 跳转白名单）必须以数组形式存在；
+# 生成式 Info.plist 有时会把它写成字符串，这里删掉重插成数组，
+# 保持二进制格式不变，保证 weixin://、mqq:// 能正常调起对应 App。
+/usr/bin/plutil -remove LSApplicationQueriesSchemes build/Payload/YuDiaoBiao.app/Info.plist 2>/dev/null || true
+/usr/bin/plutil -insert LSApplicationQueriesSchemes -xml '<array><string>weixin</string><string>mqq</string><string>mqqapi</string></array>' build/Payload/YuDiaoBiao.app/Info.plist
+cd build
+rm -f YuDiaoBiao-unsigned.ipa
+zip -qr YuDiaoBiao-unsigned.ipa Payload
+ls -lh YuDiaoBiao-unsigned.ipa
+echo "✅ build/YuDiaoBiao-unsigned.ipa"
