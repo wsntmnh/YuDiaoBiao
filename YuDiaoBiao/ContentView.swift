@@ -17,10 +17,53 @@ import WebKit
 /// - weixin:// 和 wxmpurl.cn 一律在网页里拦下，微信登录只走扫码。
 /// - 登录后点底栏“手机版”切回手机版编辑（UA 切回默认，重新加载，
 ///   登录态存在网页 Cookie 里，不会掉登录）。
+///
+/// 显示区域：顶栏（标题）和底栏平时都藏起来，表格多看几行。
+/// 右下角留一个“显示”按钮，点它顶栏底栏就出来，底栏里点“隐藏”
+/// 就再藏起来。网页里的腾讯文档顶栏（“APP内打开”那一行）也跟着
+/// 一起藏 / 一起出来，用注入的 JS 按文字找到那一行再隐藏。
 let documentURL = URL(string: "https://docs.qq.com/sheet/DTnZTUGhXdHpzS01x?tab=BB08J2")!
 
 /// 电脑版 Safari UA：让腾讯给电脑版页面，登录框里才有扫码二维码。
 let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+
+/// 藏 / 显示网页里的腾讯文档顶栏（“APP内打开”那一行）。
+/// 按按钮文字找到那一行，再往上找到高度像顶栏的祖先元素；
+/// 找不到就什么都不做，不会动表格。顶栏状态存在
+/// window.__ydbTopHidden 里，Swift 每秒调一次 apply 补上。
+let topBarScript = """
+(function () {
+  window.__ydbTopHidden = true;
+  window.__ydbTopBar = null;
+  window.__ydbFindTopBar = function () {
+    try {
+      var r = document.evaluate("//*[contains(text(), 'APP内打开')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      if (!r || r.snapshotLength === 0) return null;
+      var el = r.snapshotItem(0);
+      var p = el;
+      for (var k = 0; k < 6 && p; k++) {
+        var b = p.getBoundingClientRect();
+        if (b.height >= 30 && b.height <= 110 && b.top < 160 && b.width > window.innerWidth * 0.5) return p;
+        p = p.parentElement;
+      }
+      return null;
+    } catch (e) { return null; }
+  };
+  window.__ydbApplyTopHidden = function () {
+    var bar = window.__ydbTopBar;
+    if (!bar || !document.contains(bar)) {
+      bar = window.__ydbFindTopBar();
+      window.__ydbTopBar = bar;
+    }
+    if (!bar) return;
+    bar.style.display = window.__ydbTopHidden ? 'none' : '';
+  };
+  window.__ydbSetTopHidden = function (h) {
+    window.__ydbTopHidden = !!h;
+    window.__ydbApplyTopHidden();
+  };
+})();
+"""
 
 final class WebViewModel: NSObject, ObservableObject {
     let webView: WKWebView
@@ -32,12 +75,15 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var showMobileLoginTip = false
     @Published var qrSaveMessage: String?
     @Published var useDesktopUA = true
+    @Published var barsVisible = false
     private var tipDismissed = false
     private var qrPollTimer: Timer?
 
     override init() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        config.userContentController.addUserScript(
+            WKUserScript(source: topBarScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()
         webView.navigationDelegate = self
@@ -74,13 +120,20 @@ final class WebViewModel: NSObject, ObservableObject {
         reload()
     }
 
+    /// 顶栏和底栏一起显示 / 隐藏；网页里的腾讯文档顶栏也跟着一起。
+    func setBarsVisible(_ visible: Bool) {
+        barsVisible = visible
+        webView.evaluateJavaScript("window.__ydbSetTopHidden && window.__ydbSetTopHidden(\(!visible))")
+    }
+
     func dismissWeChatTip() {
         tipDismissed = true
         showWeChatTip = false
     }
 
     /// 轮询查登录状态：电脑版扫码 iframe 出现就弹提示卡片；
-    /// 万一进了手机版登录页，就弹手机版提示卡片。
+    /// 万一进了手机版登录页，就弹手机版提示卡片；
+    /// 顺带把网页顶栏按当前状态藏好 / 显示出来。
     private func checkLoginState() {
         if !showWeChatTip, !tipDismissed {
             webView.evaluateJavaScript("!!document.querySelector('iframe[src*=\"open.weixin.qq.com\"]')") { [weak self] result, _ in
@@ -94,6 +147,7 @@ final class WebViewModel: NSObject, ObservableObject {
         } else {
             showMobileLoginTip = false
         }
+        webView.evaluateJavaScript("window.__ydbApplyTopHidden && window.__ydbApplyTopHidden()")
     }
 
     /// 把屏幕上的微信登录二维码保存到相册。
@@ -249,7 +303,7 @@ struct ContentView: View {
         NavigationStack {
             ZStack {
                 DocWebView(model: model)
-                    .ignoresSafeArea(edges: .bottom)
+                    .ignoresSafeArea()
                 if model.showWeChatTip {
                     VStack {
                         weChatTipCard
@@ -263,6 +317,22 @@ struct ContentView: View {
                             .padding(.horizontal, 12)
                             .padding(.top, 8)
                         Spacer()
+                    }
+                }
+                if !model.barsVisible {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Button("显示") { model.setBarsVisible(true) }
+                                .font(.subheadline)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .shadow(radius: 3)
+                                .padding(.trailing, 16)
+                                .padding(.bottom, 28)
+                        }
                     }
                 }
                 if model.isLoading {
@@ -286,6 +356,8 @@ struct ContentView: View {
                     .padding(.horizontal, 24)
                 }
             }
+            .toolbar(model.barsVisible ? .visible : .hidden, for: .navigationBar)
+            .toolbar(model.barsVisible ? .visible : .hidden, for: .bottomBar)
             .toolbar {
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button { model.webView.goBack() } label: {
@@ -306,6 +378,7 @@ struct ContentView: View {
                     ShareLink(item: documentURL) {
                         Image(systemName: "square.and.arrow.up")
                     }
+                    Button("隐藏") { model.setBarsVisible(false) }
                     Text(appVersion)
                         .font(.caption2)
                         .foregroundColor(.secondary)
@@ -330,7 +403,7 @@ struct ContentView: View {
                     Image(systemName: "xmark")
                 }
             }
-            Text("微信登录只用扫码，不会跳到微信 App。用另一台手机的微信扫这个码，扫完直接在 App 里进文档。也可以保存二维码到相册，再到微信「扫一扫」→ 相册里选它；或点登录框里的“手机号”登录。登录后点底栏“手机版”切换回手机版编辑。")
+            Text("微信登录只用扫码，不会跳到微信 App。用另一台手机的微信扫这个码，扫完直接在 App 里进文档。也可以保存二维码到相册，再到微信「扫一扫」→ 相册里选它；或点登录框里的“手机号”登录。登录后点右下角“显示”，再点底栏“手机版”切换回手机版编辑。")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
             HStack(spacing: 12) {
