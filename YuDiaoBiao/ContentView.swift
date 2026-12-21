@@ -5,17 +5,19 @@ import WebKit
 
 /// 荣威预调表：内嵌 WKWebView 打开腾讯文档表格，登录在本 App 里完成。
 ///
-/// 打开默认进手机版（手机版编辑顺手）。手机版登录页
+/// 打开默认进手机版（手机版编辑顺手），不自动切电脑版。手机版登录页
 /// （login-mobile.html）根本没有二维码，点微信登录只会跳到
 /// 微信小程序中转页（wxmpurl.cn），再点就进了微信，文档直接在
-/// 微信里打开，回不来。所以打开时如果还没登录，会自动切到电脑版，
-/// 腾讯就会给电脑版登录框，里面有扫码二维码；微信登录只用扫码，
-/// 不跳微信 App。登录后点底栏“手机版”切回手机版编辑
-/// （UA 切回默认，重新加载，登录态存在网页 Cookie 里，不会掉登录）。
+/// 微信里打开，回不来。所以要扫码登录时，先点右下角“显示”，
+/// 再点底栏“电脑版”切过去，腾讯就会给电脑版登录框，里面有
+/// 扫码二维码；微信登录只用扫码，不跳微信 App。登录后同样
+/// 点“显示”→底栏“手机版”切回手机版编辑（UA 切回默认，
+/// 重新加载，登录态存在网页 Cookie 里，不会掉登录）。
 ///
 /// 电脑版登录框里的二维码内嵌在 iframe 里（open.weixin.qq.com），
-/// 主页面地址一直是 docs.qq.com，所以轮询查 iframe 来判断扫码页。
-/// iframe 是跨域的，主页面 JS 够不着里面的二维码图片，
+/// 主页面地址一直是 docs.qq.com，所以轮询查 iframe 是否可见来
+/// 判断扫码页在不在：出现就弹提示卡，登录完 iframe 消失提示卡
+/// 自动收起。iframe 是跨域的，主页面 JS 够不着里面的二维码图片，
 /// 保存二维码改成：给网页截图，用 Vision 找二维码、裁出来再存相册。
 /// weixin:// 和 wxmpurl.cn 一律在网页里拦下，微信登录只走扫码。
 ///
@@ -23,67 +25,45 @@ import WebKit
 /// 右下角留一个“显示”按钮，点它顶栏底栏就出来，底栏里点“隐藏”
 /// 就再藏起来。网页里的腾讯文档顶栏（“APP内打开”那一行）和
 /// 底部的浮动按钮（AI 按钮、编辑工具条）也跟着一起藏 / 一起出来，
-/// 用注入的 JS 找到再隐藏；底部的表格切换栏（发运 / 移库…）不动。
+/// 用注入的 JS 按 id / 类名找到再隐藏；底部的表格切换栏
+/// （发运 / 移库…）不动。显示 / 隐藏以 Swift 的 barsVisible 为准：
+/// 刷新、切手机版 / 电脑版后新页面 JS 状态会重置成默认隐藏，
+/// Swift 在导航提交 / 完成和每秒轮询时把当前状态重新同步进网页，
+/// 不会出现底栏显示着、网页横幅却被藏掉的脱节。
 /// 网页顶部留出状态栏的位置，顶栏不会被刘海 / 灵动岛盖住。
 /// 注意：不用 NavigationStack。导航栏即使隐藏也会占掉一块地方，
 /// 让网页顶栏上面多出一大块空白；顶栏和底栏直接用 SwiftUI 写，
 /// 显示 / 隐藏自己控制。
+/// 文档地址写死在下面（自用一份表，不做选表功能）。
 let documentURL = URL(string: "https://docs.qq.com/sheet/DTnZTUGhXdHpzS01x?tab=BB08J2")!
 
 /// 电脑版 Safari UA：让腾讯给电脑版页面，登录框里才有扫码二维码。
 let desktopUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
 /// 藏 / 显示网页里的顶栏和底部浮动按钮。
-/// 顶栏：按“APP内打开”按钮文字找到那一行，再往上找到高度像顶栏
-/// 的祖先元素；找不到就什么都不做，不会动表格。
-/// 底部浮动按钮（AI 按钮、编辑工具条）：它们是贴在底部上方、
-/// 盖在表格上的浮动控件。采样底部区域的点，往上找 fixed 或
-/// absolute 的小控件（absolute 的还要带按钮 / 图标、避免藏到
-/// 表格单元格）；再按文字 “AI” 单独找 AI 按钮。底部的表格切换栏
-/// （发运 / 移库…）在最底下，不动它。状态存在 window.__ydbTopHidden /
-/// window.__ydbBottomHidden 里，Swift 每秒调一次 apply 补上。
+/// 顶栏：只按 id 收推广横幅 promotion-top-banner（“APP内打开”
+/// 那一行就在里面），不按文字找祖先——加载中根容器一时很矮会被
+/// 误认成顶栏，藏掉整页变白（1.2.x 的白页就是这么来的）。
+/// 底部浮动按钮：只按类名 action-button-group_ 收那排工具条
+/// 容器（AI 按钮和编辑图标都在里面），只藏高 100 以内的小东西。
+/// 底部的表格切换栏（发运 / 移库…）不动。
+/// 状态存在 window.__ydbTopHidden / window.__ydbBottomHidden 里，
+/// 默认隐藏；Swift 的 barsVisible 是唯一真相，导航和轮询时用
+/// __ydbSyncBars 把状态重新同步进来，网页自己的 3 秒定时器只
+/// 按当前状态补藏新出现的控件。
 let chromeScript = """
 (function () {
-  // 找包含某段文字的最小元素（文字可能被拆到几个子元素里，
-  // contains(text(), ...) 认不到，用 contains(., ...) 再挑最小的）。
-  window.__ydbFindTextEl = function (txt) {
-    try {
-      var r = document.evaluate("//*[contains(., '" + txt + "')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-      if (!r || r.snapshotLength === 0) return null;
-      var best = null, bestArea = Infinity;
-      for (var i = 0; i < r.snapshotLength; i++) {
-        var el = r.snapshotItem(i);
-        var b = el.getBoundingClientRect();
-        var area = b.width * b.height;
-        if (area > 0 && area < bestArea) { bestArea = area; best = el; }
-      }
-      return best;
-    } catch (e) { return null; }
-  };
+  // 默认隐藏；iframe 注入时先跟顶层窗口的当前状态走（同源才读得到，
+  // 跨域读不到就用默认隐藏，Swift 同步 / 3 秒定时器会再纠正）。
   window.__ydbTopHidden = true;
-  // 1.2.3 证实了：隐藏关掉，手机版就能正常显示——白页是藏
-  // 出来的。元凶很可能是 __ydbFindTopBar：它从那行字往上找
-  // 一个“条形”祖先，页面加载中根容器一时很矮（高 < 110、
-  // 在顶部、够宽）就被它认成顶栏，藏掉还缓存起来，表格就
-  // 渲染进了一个藏起来的根里，整页变白。1.2.4 不再用它找条
-  // 形祖先、不再缓存，顶栏只按 id 收那条 42 高的推广横幅。
-  window.__ydbHideEnabled = true;
-  window.__ydbTopBar = null;
-  window.__ydbFindTopBar = function () {
-    try {
-      var el = window.__ydbFindTextEl('APP内打开');
-      if (!el) return null;
-      var p = el;
-      for (var k = 0; k < 6 && p; k++) {
-        var b = p.getBoundingClientRect();
-        if (b.height >= 30 && b.height <= 110 && b.top < 160 && b.width > window.innerWidth * 0.5) return p;
-        p = p.parentElement;
-      }
-      return null;
-    } catch (e) { return null; }
-  };
+  window.__ydbBottomHidden = true;
+  try {
+    if (window.top !== window) {
+      if (typeof window.top.__ydbTopHidden === 'boolean') window.__ydbTopHidden = window.top.__ydbTopHidden;
+      if (typeof window.top.__ydbBottomHidden === 'boolean') window.__ydbBottomHidden = window.top.__ydbBottomHidden;
+    }
+  } catch (e) {}
   window.__ydbApplyTopHidden = function () {
-    if (window.__ydbHideEnabled === false) return;
     // 只按 id 收那条推广横幅，不再找“条形”祖先、不再缓存。
     // 加载中根容器一时很矮会被误认成顶栏，藏掉就整页变白。
     window.__ydbCollapseTopHeader();
@@ -128,45 +108,40 @@ let chromeScript = """
       return s;
     } catch (e) { return '?'; }
   };
-  // 诊断：回一串文字，说明当前页面里到底有什么（iframe 几个、
-  // “APP内打开”在不在、顶栏行找没找到、底部按钮找到几个）。
+  // 诊断：点底栏版本号时跑一次，回一串文字说明当前页面里有什么。
+  // 只做便宜的查询（id / 类名 / 一次 XPath），不做采样认法——
+  // 以前那套重型认法（采样底部点、全文档扫描找工具条）只服务于
+  // 诊断、藏 / 显示根本不用，1.6.0 已删掉，免得误调用拖垮页面。
   window.__ydbDiagnose = function () {
     try {
       var out = [];
       out.push('iframe 数: ' + window.frames.length);
       var r = document.evaluate("//*[contains(text(), 'APP内打开')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
       out.push('APP内打开: ' + (r && r.snapshotLength > 0 ? '有' : '无'));
-      var tel = null;
-      try { tel = window.__ydbFindTextEl ? window.__ydbFindTextEl('APP内打开') : null; } catch (e) {}
-      out.push('顶栏字: ' + (tel ? window.__ydbDescribe(tel) : '无'));
-      // 顶栏链：用 XPath 直接找“APP内打开”那行字（藏起来了也找
-      // 得到），报它往上三层祖先，看看顶栏那条到底是哪一层。
-      var chainTxt = '无';
-      try {
-        var xr = document.evaluate("//*[contains(text(), 'APP内打开')]", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-        if (xr && xr.snapshotLength > 0) {
-          var xel = xr.snapshotItem(0), parts = [];
-          var p = xel;
-          for (var ci = 0; ci < 4 && p && p !== document.body; ci++) {
-            parts.push(window.__ydbDescribe(p));
-            p = p.parentElement;
-          }
-          chainTxt = parts.join(' < ');
-        }
-      } catch (e) { chainTxt = '?'; }
-      out.push('顶栏链: ' + chainTxt);
-      var bar = null;
-      try { bar = window.__ydbFindTopBar ? window.__ydbFindTopBar() : null; } catch (e) {}
-      out.push('顶栏行: ' + (bar ? ('找到，高 ' + Math.round(bar.getBoundingClientRect().height)) : '没找到'));
-      var bars = [];
-      try { bars = window.__ydbFindBottomBars ? window.__ydbFindBottomBars() : []; } catch (e) {}
-      out.push('底部按钮: 找到 ' + bars.length + ' 个');
+      var banner = document.getElementById('promotion-top-banner');
+      out.push('推广横幅: ' + (banner ? ('有，display=' + (banner.style.display || '默认')) : '无'));
+      var grps = document.querySelectorAll('[class*="action-button-group_"]');
+      var hiddenGrps = 0;
+      for (var gi = 0; gi < grps.length; gi++) {
+        if (grps[gi].style.display === 'none') hiddenGrps++;
+      }
+      out.push('底部工具条组: ' + grps.length + ' 个（已藏 ' + hiddenGrps + ' 个）');
+      out.push('状态: 顶栏' + (window.__ydbTopHidden ? '藏' : '显示') + '，底栏' + (window.__ydbBottomHidden ? '藏' : '显示'));
       var hit = null;
       try { hit = document.elementFromPoint(window.innerWidth * 0.5, window.innerHeight * 0.95); } catch (e) {}
       out.push('底部命中: ' + (hit ? window.__ydbDescribe(hit) : '无'));
       out.push('页面高: ' + Math.round(document.body ? document.body.scrollHeight : 0) + '，视口高: ' + Math.round(window.innerHeight));
       return out.join('\\n');
     } catch (e) { return '诊断失败: ' + e; }
+  };
+  // Swift 把 barsVisible 同步进网页的统一入口：顶、底一次设好，
+  // 再传给同源 iframe。刷新 / 切模式后新页面状态重置，靠它纠正。
+  window.__ydbSyncBars = function (hidden) {
+    window.__ydbTopHidden = !!hidden;
+    window.__ydbBottomHidden = !!hidden;
+    window.__ydbApplyTopHidden();
+    window.__ydbApplyBottomHidden();
+    window.__ydbPropagate('__ydbSyncBars', !!hidden);
   };
   window.__ydbSetTopHidden = function (h) {
     window.__ydbTopHidden = !!h;
@@ -191,175 +166,14 @@ let chromeScript = """
       }
       // “藏”才走这道保险：页面还没铺开时先不动，等加载完再收。
       if (!document.body || document.body.scrollHeight < 100) return;
-      // 只按 id 收横幅，不再用 XPath 找那行字——XPath 全文档
-      // 扫一遍很重，每秒跑一次可能拖垮页面渲染；横幅里本来
-      // 就包着那行字，收横幅就够了。
+      // 只按 id 收横幅：横幅里本来就包着“APP内打开”那行字，
+      // 收横幅就够了，不用按文字找祖先。
       if (banner) banner.style.display = 'none';
     } catch (e) {}
   };
 
-  window.__ydbBottomHidden = true;
   window.__ydbBottomBars = [];
-  window.__ydbFindBottomBars = function () {
-    try {
-      var vh = window.innerHeight, vw = window.innerWidth;
-      var seen = [];
-      var add = function (el) { if (el && seen.indexOf(el) === -1) seen.push(el); };
-      var isTabBar = function (t) {
-        return t.indexOf('发运') !== -1 || t.indexOf('移库') !== -1 || t.indexOf('数据') !== -1;
-      };
-      var inBottom = function (r) {
-        // 底部按钮贴在屏幕最底边，底边可以到视口底（1.02），别卡在 0.97。
-        return r.height >= 20 && r.height <= 150 && r.top >= vh * 0.5 && r.bottom <= vh * 1.02 && r.width < vw * 0.98;
-      };
-      // 零、AI 按钮：直接找文字是 AI 的按钮。
-      var btns = document.querySelectorAll('button, [role="button"], a');
-      for (var b = 0; b < btns.length; b++) {
-        var btn = btns[b];
-        var label = (btn.textContent || '').trim();
-        var al = (btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '');
-        if (label === 'AI' || al.indexOf('AI') !== -1) {
-          var rb = btn.getBoundingClientRect();
-          if (inBottom(rb) && !isTabBar(label)) { add(btn); continue; }
-          var pb = btn.parentElement;
-          for (var kb = 0; kb < 4 && pb && pb !== document.body; kb++) {
-            if (inBottom(pb.getBoundingClientRect())) { add(pb); break; }
-            pb = pb.parentElement;
-          }
-        }
-      }
-      // 一、采样底部区域的点，往上找 fixed / sticky / absolute 的小控件。
-      // 采样点要探到最底边（0.97 / 0.99），AI 按钮和工具条都贴在底边。
-      var ys = [0.62, 0.7, 0.78, 0.86, 0.93, 0.97, 0.99];
-      var xs = [0.05, 0.08, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95];
-      for (var i = 0; i < ys.length; i++) {
-        for (var j = 0; j < xs.length; j++) {
-          var el = document.elementFromPoint(vw * xs[j], vh * ys[i]);
-          if (!el) continue;
-          var p = el;
-          for (var k = 0; k < 8 && p && p !== document.body; k++) {
-            // 先看这一层是不是装了多个图标的工具条容器（不管它定没定位）。
-            var rp0 = p.getBoundingClientRect();
-            if (inBottom(rp0) && !isTabBar(p.textContent || '')) {
-              var nC0 = p.querySelectorAll('button, [role="button"], svg, img').length;
-              if (nC0 >= 3) { add(p); break; }
-            }
-            var pos = getComputedStyle(p).position;
-            if (pos === 'fixed' || pos === 'sticky') {
-              var r = p.getBoundingClientRect();
-              if (inBottom(r) && !isTabBar(p.textContent || '')) add(p);
-              break;
-            }
-            if (pos === 'absolute') {
-              var r2 = p.getBoundingClientRect();
-              if (inBottom(r2)) {
-                var hasControl = p.querySelector('button, svg, img') !== null;
-                var txt = (p.textContent || '').trim();
-                if ((hasControl || txt === 'AI') && !isTabBar(txt)) { add(p); break; }
-              }
-            }
-            p = p.parentElement;
-          }
-        }
-      }
-      // 二、按文字 “AI” 单独找 AI 按钮（XPath 兜底）。
-      var ai = document.evaluate("//*[normalize-space(text())='AI']", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-      for (var m = 0; ai && m < ai.snapshotLength; m++) {
-        var q = ai.snapshotItem(m);
-        for (var n = 0; n < 5 && q && q !== document.body; n++) {
-          var rb2 = q.getBoundingClientRect();
-          if (inBottom(rb2) && rb2.width <= 200) {
-            add(q);
-            break;
-          }
-          q = q.parentElement;
-        }
-      }
-      // 三、编辑工具条：底部区域里装了多个按钮 / 图标的小容器。
-      // （不管它是 fixed / sticky / absolute 还是跟随页面排布，
-      // 只要里面有多个按钮 / 图标 / 图片、又在底部区域，就是浮动工具条。）
-      var ctrls = document.querySelectorAll('button, [role="button"], svg, img');
-      for (var bi = 0; bi < ctrls.length; bi++) {
-        var ctrl = ctrls[bi];
-        if (!inBottom(ctrl.getBoundingClientRect())) continue;
-        if (isTabBar(ctrl.textContent || '')) continue;
-        var q = ctrl;
-        for (var kq = 0; kq < 4 && q && q !== document.body; kq++) {
-          var rq = q.getBoundingClientRect();
-          if (inBottom(rq)) {
-            var nCtrl = q.querySelectorAll('button, [role="button"], svg, img').length;
-            if (nCtrl >= 3 && !isTabBar(q.textContent || '')) { add(q); break; }
-          }
-          q = q.parentElement;
-        }
-      }
-      // 四、兜底：密密地探底部 10% 的点，凡是没字（只有图标）或
-      // 是 “AI”、又小、又在底部、不是表格切换栏 / 行号 / 数据格
-      // 的，都当浮动按钮收掉。空的数据格是静止的、又没图标，
-      // 不会认到它。
-      var ys4 = [0.92, 0.95, 0.98];
-      var xs4 = [0.05, 0.15, 0.3, 0.5, 0.7, 0.85, 0.95];
-      for (var i4 = 0; i4 < ys4.length; i4++) {
-        for (var j4 = 0; j4 < xs4.length; j4++) {
-          var el4 = document.elementFromPoint(vw * xs4[j4], vh * ys4[i4]);
-          if (!el4) continue;
-          var p4 = el4;
-          for (var k4 = 0; k4 < 6 && p4 && p4 !== document.body; k4++) {
-            var r4 = p4.getBoundingClientRect();
-            if (r4.top >= vh * 0.85 && r4.height >= 20 && r4.height <= 150 && r4.width < vw * 0.98) {
-              var t4 = (p4.textContent || '').trim();
-              if (isTabBar(t4)) break;
-              if (/^\\d+$/.test(t4)) break;
-              if (t4.length > 20) break;
-              var pos4 = getComputedStyle(p4).position;
-              var hasIcon4 = p4.querySelector('button, svg, img, [role="button"]') !== null;
-              if (t4 === '' || t4 === 'AI') {
-                if (pos4 === 'fixed' || pos4 === 'sticky' || pos4 === 'absolute' || hasIcon4 || t4 === 'AI') {
-                  add(p4);
-                  break;
-                }
-              } else {
-                break;
-              }
-            }
-            p4 = p4.parentElement;
-          }
-        }
-      }
-      // 五、工具条：底部区域里，子元素里有多个“图标样”小方块
-      // （宽高都在 16~60、近似正方形、没字或只有一两个字）的
-      // 容器。1.1.8 的诊断证实手机版底部一个都认不到——那排
-      // 图标很可能不是 button / svg / img 标签，所以这次按
-      // 尺寸认，不管它是什么标签。图标可能包了一层，往里看一层。
-      var allEls = document.querySelectorAll('div, section, nav, footer, ul');
-      for (var ci = 0; ci < allEls.length; ci++) {
-        var cand = allEls[ci];
-        var rc = cand.getBoundingClientRect();
-        if (!inBottom(rc)) continue;
-        if (isTabBar(cand.textContent || '')) continue;
-        var icons = 0;
-        var kids = cand.children;
-        for (var ki = 0; ki < kids.length; ki++) {
-          var kd = kids[ki];
-          var kr = kd.getBoundingClientRect();
-          var kt = (kd.textContent || '').trim();
-          var iconLike = kr.width >= 16 && kr.width <= 60 && kr.height >= 16 && kr.height <= 60 && kt.length <= 2;
-          if (iconLike) { icons++; continue; }
-          var gkids = kd.children;
-          for (var gi = 0; gi < gkids.length; gi++) {
-            var gd = gkids[gi];
-            var gr = gd.getBoundingClientRect();
-            var gt = (gd.textContent || '').trim();
-            if (gr.width >= 16 && gr.width <= 60 && gr.height >= 16 && gr.height <= 60 && gt.length <= 2) { icons++; break; }
-          }
-        }
-        if (icons >= 3) add(cand);
-      }
-      return seen;
-    } catch (e) { return []; }
-  };
   window.__ydbApplyBottomHidden = function () {
-    if (window.__ydbHideEnabled === false) return;
     var cached = window.__ydbBottomBars || [];
     var grps = [];
     try {
@@ -384,9 +198,8 @@ let chromeScript = """
     // 轻量收法：直接按类名找底部那排工具条的容器（1.2.3 诊断
     // 量过：div.action-button-group_action-button-group_，
     // 440x68，AI 按钮和 5 个图标都在它里面），一次 querySelector
-    // 就够了。不再每秒跑 elementFromPoint 采样和全文档 div 扫
-    // 描——那套重认法每秒逼页面反复排版，可能是白页的真凶。
-    // 认法函数 __ydbFindBottomBars 只留给点版本号时的诊断用。
+    // 就够了。采样 / 全文档扫描那套重认法已删除：逼页面反复
+    // 排版，可能是当年白页的真凶，藏 / 显示也根本用不上。
     // 每轮只用现查的结果，不再往永久缓存里并——藏掉的元素量
     // 出来是 0 高，永远过“高 ≤100”的筛选，缓存会把一次认错
     // 变成永久。
@@ -413,13 +226,29 @@ let chromeScript = """
     window.__ydbApplyBottomHidden();
     window.__ydbPropagate('__ydbSetBottomHidden', !!h);
   };
-  // 自动粘贴已取消（1.4.3）：双击不再自动粘常用字，改成
-  // 手动点底栏“粘贴”按钮去粘。这里不再监听双击。
-  // 这一帧自己先藏一次，再每 3 秒补一次，免得只靠主页面定时器
-  // （跨域 iframe 收不到主页面那份）。能读到顶层窗口的状态
-  // 就跟它走（同源 iframe 点“显示”也能回来），读不到就用
-  // 自己的（默认藏起来）。3 秒够了：新出现的控件晚 3 秒再藏
-  // 不影响编辑；1 秒一跑又逼页面反复排版，加载和滚动都变慢。
+  // 手动粘贴（1.4.3 起）：点底栏“粘贴”按钮，把常用字粘进当前
+  // 聚焦的编辑框。点 SwiftUI 按钮可能让网页失焦、activeElement
+  // 变回 body，所以这里记住最后一个聚焦过的编辑框，粘贴时
+  // 只认它或当前焦点，绝不扫页面里所有输入框挨个试（会粘错格）。
+  window.__ydbLastFocusedEditor = null;
+  try {
+    document.addEventListener('focusin', function (e) {
+      try {
+        var el = e.target;
+        if (!el || !el.tagName) return;
+        var tag = el.tagName.toUpperCase();
+        var type = (el.getAttribute && (el.getAttribute('type') || '')).toLowerCase();
+        var okInput = tag === 'INPUT' && ['', 'text', 'search', 'tel', 'url', 'email', 'number'].indexOf(type) !== -1;
+        if (okInput || tag === 'TEXTAREA' || el.isContentEditable) {
+          window.__ydbLastFocusedEditor = el;
+        }
+      } catch (err) {}
+    }, true);
+  } catch (e) {}
+  // 这一帧自己先按当前状态应用一次，再每 3 秒补一次，免得只靠
+  // 主页面定时器（跨域 iframe 收不到主页面那份）。能读到顶层
+  // 窗口的状态就跟它走，读不到就用自己的。3 秒够了：新出现的
+  // 控件晚 3 秒再藏不影响编辑；跑太勤逼页面反复排版。
   // 切到后台时不跑，回来再说。
   try {
     window.__ydbApplyTopHidden();
@@ -470,7 +299,7 @@ final class WebViewModel: NSObject, ObservableObject {
     /// 当前模式的顶部上移量（负数是往上贴）。
     var currentTopOffset: CGFloat { useDesktopUA ? desktopTopOffset : mobileTopOffset }
     // 常用字：反复要填的字（比如人名），存在手机里；点一个
-    // 设成当前要粘的，双击表格格子就把这个粘进编辑框。
+    // 设成当前要粘的，编辑格子时点底栏“粘贴”粘进编辑框。
     @Published var commonPhrases: [String] = UserDefaults.standard.stringArray(forKey: "ydb_common_phrases") ?? [] {
         didSet { UserDefaults.standard.set(commonPhrases, forKey: "ydb_common_phrases") }
     }
@@ -481,6 +310,17 @@ final class WebViewModel: NSObject, ObservableObject {
         }
     }
     @Published var showSettings = false
+    /// 要离开腾讯文档的外链（主框架跳到非腾讯域名时先拦下问一句，
+    /// 确认了才在本 App 里打开，取消就留在表格里）。
+    @Published var pendingExternalURL: URL?
+    /// 被拦下的外部跳转提示（未知 scheme 等）。
+    @Published var blockedMessage: String?
+    private var mobileTipDismissed = false
+    /// 用户已确认打开的外链，放行一次（确认后加载时不再重复问）。
+    private var approvedExternalURL: URL?
+    /// 白屏自愈：上次自动重载时间 + 检查代次，防重载循环 / 过期检查。
+    private var lastAutoReload = Date.distantPast
+    private var blankCheckToken = 0
     /// 新建一个常用字：去重、去空白，建好就设成当前要粘的那个。
     func addCommonPhrase(_ phrase: String) {
         let p = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -506,48 +346,70 @@ final class WebViewModel: NSObject, ObservableObject {
     private var lastPasteRequest = Date.distantPast
     private var pasteInProgress = false
     func pasteCurrentPhrase() {
-        let now = Date()
-        if now.timeIntervalSince(lastPasteRequest) < 1.0 { return }
         if pasteInProgress { return }
-        lastPasteRequest = now
         guard let phrase = currentPhrase, !phrase.isEmpty else {
             showSettings = true
             return
         }
+        let now = Date()
+        if now.timeIntervalSince(lastPasteRequest) < 1.0 { return }
+        lastPasteRequest = now
         pasteInProgress = true
         attemptInsert(phrase, attempt: 1)
     }
-    /// 第 1 次等 0.6 秒让编辑框出来，之后每次再等 0.6 秒，最多试 3 次。
+    /// 第 1 次只等 0.15 秒（手动粘贴时编辑框已经开着，等久了
+    /// 焦点可能已经换到别的格子）；没找到聚焦编辑框才重试，
+    /// 每次再等 0.5 秒让编辑框出来，最多试 3 次。
     private func attemptInsert(_ text: String, attempt: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        let delay = attempt == 1 ? 0.15 : 0.5
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.insertTextIntoEditor(text, attempt: attempt)
         }
     }
     /// 粘贴失败的诊断（弹出来给用户截图发我）。
     @Published var pasteDiagnose: String?
-    /// 把常用字插进编辑框，再确认保存（回车 + 失焦），让格子
-    /// 真正存下这个值。编辑框不只看当前焦点：焦点元素先试，
-    /// 再试页面里所有输入框 / 可编辑区（有的编辑框是 0 尺寸的
-    /// 隐藏输入框，只看得见的会漏掉）；插完要回读确认字真的
-    /// 进去了才算成，没确认就换下一个接着试；3 次都插不上
-    /// 就把诊断弹出来。
+    /// 把常用字插进当前聚焦的编辑框，再确认保存（回车 + 失焦），
+    /// 让格子真正存下这个值。
+    /// 只粘当前聚焦格：认 document.activeElement，失焦时认注入
+    /// 脚本记住的最后一个聚焦编辑框（还在页面上、还看得见才算）；
+    /// 绝不扫页面里所有输入框挨个试——那会粘进别的格 / 隐藏框。
+    /// 校验按“插入前后出现次数 / 长度有没有增加”算，不按
+    /// “值里包含这个字”算（格子里本来就有这个字时会误判成功）。
+    /// 只要真的动过编辑框就不重试：校验没确认也只算一次，
+    /// 重试可能把字粘两遍；只有没找到聚焦编辑框（什么都没动）
+    /// 才重试等编辑框出现。
     private func insertTextIntoEditor(_ text: String, attempt: Int) {
-        guard let data = try? JSONSerialization.data(withJSONObject: text, options: []),
-              let jsText = String(data: data, encoding: .utf8) else { return }
+        // JSONEncoder 能编码顶层字符串；以前用 JSONSerialization
+        // 编顶层字符串会失败，而且失败直接 return 把
+        // pasteInProgress 留在 true，粘贴从此永久失效。
+        guard let data = try? JSONEncoder().encode(text),
+              let jsText = String(data: data, encoding: .utf8) else {
+            pasteInProgress = false
+            pasteDiagnose = "粘贴没粘上。\n要粘的字：" + text + "\n（编码失败，已恢复，再点一次粘贴试试）"
+            return
+        }
         let js = """
         (function(){
           try {
           var text = \(jsText);
-          function setInputValue(el, val) {
-            try {
-              var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-              var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-              setter.call(el, val);
-            } catch (err) {
-              el.value = val;
+          function isEditable(el) {
+            if (!el || !el.tagName || el.disabled || el.readOnly) return false;
+            var tag = el.tagName.toUpperCase();
+            if (tag === 'TEXTAREA') return true;
+            if (tag === 'INPUT') {
+              var type = (el.getAttribute('type') || '').toLowerCase();
+              return ['', 'text', 'search', 'tel', 'url', 'email', 'number'].indexOf(type) !== -1;
             }
-            el.dispatchEvent(new Event('input', {bubbles:true}));
-            el.dispatchEvent(new Event('change', {bubbles:true}));
+            return !!el.isContentEditable;
+          }
+          function isVisible(el) {
+            try {
+              if (!document.contains(el)) return false;
+              var r = el.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0) return false;
+              var st = getComputedStyle(el);
+              return st.display !== 'none' && st.visibility !== 'hidden';
+            } catch (err) { return false; }
           }
           function getValue(el) {
             var tag = (el.tagName || '').toUpperCase();
@@ -555,35 +417,9 @@ final class WebViewModel: NSObject, ObservableObject {
             if (el.isContentEditable) return el.textContent || '';
             return '';
           }
-          function insertInto(el) {
-            var tag = (el.tagName || '').toUpperCase();
-            if (tag === 'INPUT' || tag === 'TEXTAREA') {
-              try {
-                var cur = el.value || '';
-                var s = (el.selectionStart == null) ? cur.length : el.selectionStart;
-                var e = (el.selectionEnd == null) ? cur.length : el.selectionEnd;
-                var nv = cur.slice(0, s) + text + cur.slice(e);
-                setInputValue(el, nv);
-                try { el.setSelectionRange(s + text.length, s + text.length); } catch (err) {}
-              } catch (err) {
-                setInputValue(el, (el.value || '') + text);
-              }
-              return true;
-            }
-            if (el.isContentEditable) {
-              try { document.execCommand('insertText', false, text); return true; } catch (err) { return false; }
-            }
-            return false;
-          }
-          function verify(el) {
-            try { return getValue(el).indexOf(text) >= 0; } catch (err) { return false; }
-          }
-          function commit(el) {
-            try {
-              el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true}));
-              el.dispatchEvent(new KeyboardEvent('keyup', {key:'Enter', bubbles:true, cancelable:true}));
-            } catch (err) {}
-            try { el.blur(); } catch (err) {}
+          function countOf(hay, needle) {
+            if (!needle) return 0;
+            return hay.split(needle).length - 1;
           }
           function desc(el) {
             if (!el) return 'none';
@@ -592,46 +428,111 @@ final class WebViewModel: NSObject, ObservableObject {
             var id = el.id || '';
             return (el.tagName || '?') + (id ? '#' + id : '') + (c ? '.' + c.slice(0,40) : '');
           }
-          var cands = [];
+          // 只认当前聚焦格：先 activeElement；点底栏按钮可能让网页
+          // 失焦，这时认最后一个聚焦过、还看得见的编辑框。
           var ae = document.activeElement;
-          if (ae) cands.push(ae);
-          var els = document.querySelectorAll('input, textarea, [contenteditable]');
-          for (var i = 0; i < els.length; i++) {
-            if (cands.indexOf(els[i]) < 0) cands.push(els[i]);
+          var el = null;
+          if (isEditable(ae)) {
+            el = ae;
+          } else if (isEditable(window.__ydbLastFocusedEditor) && isVisible(window.__ydbLastFocusedEditor)) {
+            el = window.__ydbLastFocusedEditor;
           }
-          var tried = [];
-          for (var j = 0; j < cands.length; j++) {
-            var el = cands[j];
-            tried.push(desc(el));
-            if (insertInto(el) && verify(el)) {
-              (function(target){ setTimeout(function(){ commit(target); }, 300); })(el);
-              return 'ok:' + desc(el);
+          if (!el) {
+            return 'nofocus ae=' + desc(ae) + ' last=' + desc(window.__ydbLastFocusedEditor);
+          }
+          var before = getValue(el);
+          var beforeCount = countOf(before, text);
+          var tag = (el.tagName || '').toUpperCase();
+          if (tag === 'INPUT' || tag === 'TEXTAREA') {
+            try { if (document.activeElement !== el) el.focus({preventScroll: true}); } catch (err) {}
+            var cur = el.value || '';
+            var selStart = cur.length, selEnd = cur.length;
+            try {
+              if (el.selectionStart != null) selStart = el.selectionStart;
+              if (el.selectionEnd != null) selEnd = el.selectionEnd;
+            } catch (err) {}
+            var nv = cur.slice(0, selStart) + text + cur.slice(selEnd);
+            try {
+              var proto = tag === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+              var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+              setter.call(el, nv);
+            } catch (err) {
+              el.value = nv;
             }
+            try {
+              el.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: text}));
+            } catch (err) {
+              el.dispatchEvent(new Event('input', {bubbles: true}));
+            }
+            el.dispatchEvent(new Event('change', {bubbles: true}));
+            try { el.setSelectionRange(selStart + text.length, selStart + text.length); } catch (err) {}
+          } else if (el.isContentEditable) {
+            try { if (document.activeElement !== el) el.focus({preventScroll: true}); } catch (err) {}
+            // 选区不在这个编辑框里就把光标放到末尾，免得字插到别处。
+            try {
+              var sel = window.getSelection();
+              var inside = sel && sel.rangeCount > 0 && el.contains(sel.anchorNode);
+              if (!inside) {
+                var range = document.createRange();
+                range.selectNodeContents(el);
+                range.collapse(false);
+                sel.removeAllRanges();
+                sel.addRange(range);
+              }
+            } catch (err) {}
+            var inserted = false;
+            try { inserted = document.execCommand('insertText', false, text); } catch (err) { inserted = false; }
+            if (!inserted) return 'fail execCommand ae=' + desc(el);
+          } else {
+            return 'nofocus ae=' + desc(ae);
           }
-          var total = document.querySelectorAll('input, textarea, [contenteditable]').length;
-          return 'fail ae=' + desc(ae) + ' editables=' + total + ' tried=[' + tried.slice(0,5).join('|') + ']';
+          var after = getValue(el);
+          var verified = countOf(after, text) > beforeCount || after.length >= before.length + text.length;
+          (function(target){
+            setTimeout(function(){
+              try {
+                target.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+                target.dispatchEvent(new KeyboardEvent('keyup', {key: 'Enter', bubbles: true, cancelable: true}));
+              } catch (err) {}
+              try { target.blur(); } catch (err) {}
+            }, 300);
+          })(el);
+          // 动过编辑框就不重试（防粘两遍）：校验确认了是 ok，
+          // 没确认是 inserted，都算这次结束，用户看格子就知道。
+          return (verified ? 'ok:' : 'inserted:') + desc(el);
           } catch (err) {
             return 'fail js-error ' + (err && err.message ? err.message : err);
           }
         })()
         """
-        webView.evaluateJavaScript(js) { [weak self] result, _ in
+        webView.evaluateJavaScript(js) { [weak self] result, error in
             // evaluateJavaScript 的回调不保证在主线程，包一层 main
             // 再去改 @Published 状态，不然可能闪退。
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 let s = result as? String ?? ""
-                if s.hasPrefix("ok:") {
+                if s.hasPrefix("ok:") || s.hasPrefix("inserted:") {
                     self.pasteInProgress = false
                     return
                 }
-                if attempt < 3 {
-                    self.attemptInsert(text, attempt: attempt + 1)
-                } else {
-                    // 3 次都插不进去，弹诊断出来，截图发给我再调。
-                    self.pasteInProgress = false
-                    self.pasteDiagnose = "粘贴没粘上。\n要粘的字：" + text + "\n" + s
+                if s.hasPrefix("nofocus") {
+                    // 什么都没动，可以等编辑框出现再试。
+                    if attempt < 3 {
+                        self.attemptInsert(text, attempt: attempt + 1)
+                    } else {
+                        self.pasteInProgress = false
+                        self.pasteDiagnose = "粘贴没粘上：没找到正在编辑的格子。\n先点一下格子进入编辑（键盘弹出来），再点底栏“粘贴”。\n要粘的字：" + text + "\n" + s
+                    }
+                    return
                 }
+                if s.isEmpty, error != nil, attempt < 3 {
+                    // 脚本没跑起来（页面还在加载），什么都没动，可以重试。
+                    self.attemptInsert(text, attempt: attempt + 1)
+                    return
+                }
+                // 已经动过编辑框或脚本报错：不重试，免得粘两遍。
+                self.pasteInProgress = false
+                self.pasteDiagnose = "粘贴没粘上。\n要粘的字：" + text + "\n" + (s.isEmpty ? "（脚本没返回）" : s)
             }
         }
     }
@@ -700,11 +601,20 @@ final class WebViewModel: NSObject, ObservableObject {
         reload()
     }
 
-    /// 顶栏和底栏一起显示 / 隐藏；网页里的腾讯文档顶栏和底部浮动按钮也跟着一起。
+    /// 顶栏和底栏一起显示 / 隐藏；网页里的腾讯文档顶栏和底部
+    /// 浮动按钮也跟着一起。barsVisible 是唯一真相。
     func setBarsVisible(_ visible: Bool) {
         barsVisible = visible
-        webView.evaluateJavaScript("window.__ydbSetTopHidden && window.__ydbSetTopHidden(\(!visible))")
-        webView.evaluateJavaScript("window.__ydbSetBottomHidden && window.__ydbSetBottomHidden(\(!visible))")
+        applyBarsState()
+    }
+
+    /// 把当前显示 / 隐藏状态同步进网页。刷新、切手机版 / 电脑版
+    /// 后新页面注入的 JS 状态重置成默认隐藏，只调 apply 会按
+    /// 错误的默认状态藏横幅，和底栏脱节；必须用 sync 重设状态。
+    /// 导航提交 / 完成和每秒轮询都会调，状态对了就什么都不做。
+    func applyBarsState() {
+        webView.evaluateJavaScript(
+            "window.__ydbSyncBars && window.__ydbSyncBars(\(!barsVisible))")
     }
 
     func dismissWeChatTip() {
@@ -712,24 +622,122 @@ final class WebViewModel: NSObject, ObservableObject {
         showWeChatTip = false
     }
 
-    /// 轮询查登录状态：电脑版扫码 iframe 出现就弹提示卡片；
-    /// 万一进了手机版登录页，就弹手机版提示卡片。
-    /// 每秒只做一次 URL 字符串判断，不再每秒往网页里桥三次：
-    /// 扫码 iframe 只在登录页才查（进了表格就不用查了），
-    /// 藏/恢复由网页里的 3 秒定时器自己补，导航完成和点
-    /// “显示/隐藏”时 Swift 各调一次就够了。
-    private func checkLoginState() {
-        let urlString = webView.url?.absoluteString ?? ""
-        if !showWeChatTip, !tipDismissed, urlString.contains("login") {
-            webView.evaluateJavaScript("!!document.querySelector('iframe[src*=\"open.weixin.qq.com\"]')") { [weak self] result, _ in
-                if result as? Bool == true {
-                    self?.showWeChatTip = true
+    func dismissMobileLoginTip() {
+        mobileTipDismissed = true
+        showMobileLoginTip = false
+    }
+
+    /// 主框架只放行腾讯系域名（文档、QQ / 微信登录、验证码都在
+    /// 这些域名下）；跳到别的网站先拦下问一句，免得点错链接
+    /// 离开表格回不来。子框架（iframe）不拦，登录框就在里面。
+    func isAllowedHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        let allowed = ["qq.com", "tencent.com", "qcloud.com", "gtimg.com"]
+        return allowed.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    /// 用户确认打开外链：在本 App 里打开，放行这一次。
+    func confirmOpenExternal() {
+        guard let url = pendingExternalURL else { return }
+        pendingExternalURL = nil
+        approvedExternalURL = url
+        errorMessage = nil
+        isLoading = true
+        webView.load(URLRequest(url: url))
+    }
+
+    func cancelOpenExternal() {
+        pendingExternalURL = nil
+    }
+
+    /// 白屏自愈检查：加载完成后等几秒，页面还是全白（没文字、
+    /// 没画布 / iframe / 控件）就自动重载一次；冷却期内再白
+    /// 就弹错误层让用户手动重载，不无限循环重载。
+    func scheduleBlankCheck() {
+        blankCheckToken += 1
+        let token = blankCheckToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self = self, self.blankCheckToken == token, !self.isLoading else { return }
+            let js = """
+            (function () {
+              try {
+                if (document.readyState !== 'complete') return false;
+                if (!document.body) return true;
+                var text = (document.body.innerText || '').trim();
+                var media = document.querySelectorAll('canvas, iframe, img, input, textarea, button').length;
+                return text.length === 0 && media === 0;
+              } catch (e) { return false; }
+            })()
+            """
+            self.webView.evaluateJavaScript(js) { [weak self] result, _ in
+                DispatchQueue.main.async {
+                    guard let self = self, self.blankCheckToken == token else { return }
+                    guard result as? Bool == true else { return }
+                    if Date().timeIntervalSince(self.lastAutoReload) > 60 {
+                        self.lastAutoReload = Date()
+                        self.reload()
+                    } else if self.errorMessage == nil {
+                        self.errorMessage = "页面空白，自动恢复没成功，点重新加载试试。"
+                    }
                 }
             }
         }
+    }
+
+    /// 轮询（每秒一次，只做一次便宜的 JS 查询）：
+    /// 1. 显示 / 隐藏状态和网页对不上就重新同步（刷新 / 切模式
+    ///    后 JS 状态重置，靠这里和导航回调纠正，不脱节）。
+    /// 2. 微信扫码 iframe 还看得见就弹提示卡，登录完 iframe
+    ///    消失（或被藏起来）提示卡自动收起，下次登录还能再弹；
+    ///    用户手动关掉的，这次登录期间不再弹。
+    /// 3. 手机版登录页提示卡同理，离开该页自动收起并重置关闭状态。
+    private func checkLoginState() {
+        canGoBack = webView.canGoBack
+        canGoForward = webView.canGoForward
+        let urlString = webView.url?.absoluteString ?? ""
         let mobileLogin = urlString.contains("login-mobile.html")
-        if showMobileLoginTip != mobileLogin {
-            showMobileLoginTip = mobileLogin
+        if mobileLogin {
+            if showMobileLoginTip != !mobileTipDismissed {
+                showMobileLoginTip = !mobileTipDismissed
+            }
+        } else {
+            if showMobileLoginTip { showMobileLoginTip = false }
+            mobileTipDismissed = false
+        }
+        let hidden = !barsVisible
+        let js = """
+        (function () {
+          try {
+            if (typeof window.__ydbSyncBars === 'function'
+                && (window.__ydbTopHidden !== \(hidden) || window.__ydbBottomHidden !== \(hidden))) {
+              window.__ydbSyncBars(\(hidden));
+            }
+          } catch (e) {}
+          try {
+            var f = document.querySelector('iframe[src*="open.weixin.qq.com"]');
+            if (!f) return false;
+            var r = f.getBoundingClientRect();
+            if (r.width <= 50 || r.height <= 50) return false;
+            var st = getComputedStyle(f);
+            return st.display !== 'none' && st.visibility !== 'hidden';
+          } catch (e) { return false; }
+        })()
+        """
+        webView.evaluateJavaScript(js) { [weak self] result, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if result as? Bool == true {
+                    if !self.tipDismissed, !self.showWeChatTip {
+                        self.showWeChatTip = true
+                    }
+                } else {
+                    // 扫码框不在了（登录完成 / 关掉登录框）：提示卡
+                    // 自动消失，关闭标记重置，下次登录还能再提示。
+                    if self.showWeChatTip { self.showWeChatTip = false }
+                    self.tipDismissed = false
+                    self.qrSaveMessage = nil
+                }
+            }
         }
     }
 
@@ -753,7 +761,13 @@ final class WebViewModel: NSObject, ObservableObject {
                     DispatchQueue.main.async { self.qrSaveMessage = "没取到二维码，等页面加载完再试一次" }
                     return
                 }
-                guard let code = request.results?.first as? VNBarcodeObservation else {
+                // 截图里可能不止一个码（比如“APP内打开”推广码），
+                // 登录码是页面里最大的那个：按面积挑，别拿第一个。
+                let codes = (request.results ?? []).compactMap { $0 as? VNBarcodeObservation }
+                guard let code = codes.max(by: {
+                    $0.boundingBox.width * $0.boundingBox.height
+                        < $1.boundingBox.width * $1.boundingBox.height
+                }) else {
                     DispatchQueue.main.async { self.qrSaveMessage = "没取到二维码，等页面加载完再试一次" }
                     return
                 }
@@ -765,14 +779,30 @@ final class WebViewModel: NSObject, ObservableObject {
                     y: (1 - box.maxY) * height,
                     width: box.width * width,
                     height: box.height * height)
-                let margin = max(rect.width, rect.height) * 0.08
+                // 静区：二维码四周要留足白边微信才认。先多裁一圈
+                // （16%），裁完再垫一圈纯白，贴边 / 深色背景也不会
+                // 把静区吃掉。
+                let margin = max(rect.width, rect.height) * 0.16
                 rect = rect.insetBy(dx: -margin, dy: -margin)
                     .intersection(CGRect(x: 0, y: 0, width: width, height: height))
-                guard let cropped = cgImage.cropping(to: rect) else {
+                    .integral
+                guard rect.width > 0, rect.height > 0,
+                      let cropped = cgImage.cropping(to: rect) else {
                     DispatchQueue.main.async { self.qrSaveMessage = "没取到二维码，等页面加载完再试一次" }
                     return
                 }
-                let qrImage = UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
+                let pad = max(rect.width, rect.height) * 0.14
+                let canvasSize = CGSize(width: rect.width + pad * 2,
+                                        height: rect.height + pad * 2)
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.opaque = true
+                let qrImage = UIGraphicsImageRenderer(size: canvasSize, format: format).image { ctx in
+                    UIColor.white.setFill()
+                    ctx.fill(CGRect(origin: .zero, size: canvasSize))
+                    UIImage(cgImage: cropped).draw(
+                        in: CGRect(x: pad, y: pad, width: rect.width, height: rect.height))
+                }
                 DispatchQueue.main.async {
                     UIImageWriteToSavedPhotosAlbum(
                         qrImage, self,
@@ -812,14 +842,25 @@ final class WebViewModel: NSObject, ObservableObject {
 }
 
 extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        isLoading = true
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // 新页面已经进来，旧的错误层清掉，别盖在正常页面上；
+        // 显示 / 隐藏状态同步进新页面（JS 状态刚重置成默认隐藏）。
+        errorMessage = nil
+        applyBarsState()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isLoading = false
+        errorMessage = nil
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
+        applyBarsState()
         checkLoginState()
-        // 导航完成时各藏一次（一次性的，不进每秒轮询）。
-        webView.evaluateJavaScript("window.__ydbApplyTopHidden && window.__ydbApplyTopHidden()")
-        webView.evaluateJavaScript("window.__ydbApplyBottomHidden && window.__ydbApplyBottomHidden()")
+        scheduleBlankCheck()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -834,21 +875,65 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
         errorMessage = error.localizedDescription
     }
 
-    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = navigationAction.request.url else { decisionHandler(.allow); return }
+    /// 网页进程被系统杀掉（内存紧张等）时页面会变白：自动重载
+    /// 一次恢复，冷却期内再发生就弹错误层，不循环重载。
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if Date().timeIntervalSince(lastAutoReload) > 30 {
+            lastAutoReload = Date()
+            reload()
+        } else {
+            isLoading = false
+            errorMessage = "页面进程已结束，点重新加载恢复。"
+        }
+    }
+
+    /// 导航策略：微信跳转 / 小程序中转一律拦；QQ 跳转照旧调起
+    /// QQ；主框架跳到非腾讯域名先问用户；未知 scheme 拦下提示。
+    /// 返回 true 表示已处理（拦下或转交系统），调用方 cancel。
+    private func handleSpecialNavigation(_ url: URL, isMainFrame: Bool,
+                                         navigationType: WKNavigationType) -> Bool {
         if url.scheme == "weixin" {
             // 微信登录不要跳出 App：跳出去授权完会在微信里打开文档，回不来。
             // 拦下后扫码页还留在网页里，扫码或保存二维码都能继续登录。
-            decisionHandler(.cancel)
-            return
+            return true
         }
         if url.host == "wxmpurl.cn" || url.host?.hasSuffix(".wxmpurl.cn") == true {
             // 微信小程序中转短链页，点进去就进了微信，回不来；拦下留在 App 里。
-            decisionHandler(.cancel)
-            return
+            return true
         }
         if let scheme = url.scheme, ["mqq", "mqqapi"].contains(scheme) {
             UIApplication.shared.open(url)
+            return true
+        }
+        if let scheme = url.scheme, ["tel", "mailto", "sms"].contains(scheme) {
+            UIApplication.shared.open(url)
+            return true
+        }
+        if let scheme = url.scheme, ["about", "blob", "data"].contains(scheme) {
+            return false
+        }
+        guard url.scheme == "http" || url.scheme == "https" else {
+            blockedMessage = "已拦下外部跳转（\(url.scheme ?? "未知")://），留在预调表里。"
+            return true
+        }
+        // 子框架（登录 iframe 等）不拦；主框架只放行腾讯系域名。
+        // 后退 / 前进、重载当前页、用户刚确认的外链直接放行。
+        if isMainFrame, !isAllowedHost(url),
+           navigationType != .backForward,
+           url != webView.url, url != approvedExternalURL {
+            pendingExternalURL = url
+            return true
+        }
+        if url == approvedExternalURL { approvedExternalURL = nil }
+        return false
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else { decisionHandler(.allow); return }
+        // targetFrame 为 nil 是新窗口链接，按主框架处理（在本页打开）。
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        if handleSpecialNavigation(url, isMainFrame: isMainFrame,
+                                   navigationType: navigationAction.navigationType) {
             decisionHandler(.cancel)
             return
         }
@@ -862,10 +947,8 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let url = navigationAction.request.url else { return nil }
-        if url.scheme == "weixin" { return nil }
-        if url.host == "wxmpurl.cn" || url.host?.hasSuffix(".wxmpurl.cn") == true { return nil }
-        if let scheme = url.scheme, ["mqq", "mqqapi"].contains(scheme) {
-            UIApplication.shared.open(url)
+        if handleSpecialNavigation(url, isMainFrame: true,
+                                   navigationType: navigationAction.navigationType) {
             return nil
         }
         if url.scheme == "http" || url.scheme == "https" {
@@ -883,8 +966,8 @@ struct DocWebView: UIViewRepresentable {
 }
 
 /// 常用字：反复要填的字（比如人名）。上面输入框里打字点“新建”
-/// 加一个；点列表里一个就设成当前要粘的（打勾那个），双击表格
-/// 格子就把这个粘进编辑框；左滑可以删。
+/// 加一个；点列表里一个就设成当前要粘的（打勾那个），编辑格子
+/// 时点底栏“粘贴”把这个粘进编辑框；左滑可以删。
 struct SettingsView: View {
     @ObservedObject var model: WebViewModel
     @State private var newPhrase = ""
@@ -1043,6 +1126,23 @@ struct ContentView: View {
         } message: {
             Text(model.pasteDiagnose ?? "")
         }
+        .alert("要离开预调表吗？", isPresented: Binding(
+            get: { model.pendingExternalURL != nil },
+            set: { if !$0 { model.cancelOpenExternal() } }
+        )) {
+            Button("取消", role: .cancel) { model.cancelOpenExternal() }
+            Button("打开") { model.confirmOpenExternal() }
+        } message: {
+            Text("这个链接不在腾讯文档里：\(model.pendingExternalURL?.host ?? "")。打开后点底栏后退可以回来。")
+        }
+        .alert("已拦下跳转", isPresented: Binding(
+            get: { model.blockedMessage != nil },
+            set: { if !$0 { model.blockedMessage = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(model.blockedMessage ?? "")
+        }
         .sheet(isPresented: $model.showSettings) {
             SettingsView(model: model)
         }
@@ -1108,7 +1208,9 @@ struct ContentView: View {
                     Image(systemName: "xmark")
                 }
             }
-            Text("微信登录只用扫码，不会跳到微信 App。用另一台手机的微信扫这个码，扫完直接在 App 里进文档。也可以保存二维码到相册，再到微信「扫一扫」→ 相册里选它；或点登录框里的“手机号”登录。登录后点右下角“显示”，再点底栏“手机版”切换回手机版编辑。")
+            Text(model.barsVisible
+                ? "微信登录只用扫码，不会跳到微信 App。用另一台手机的微信扫这个码，扫完直接在 App 里进文档。也可以保存二维码到相册，再到微信「扫一扫」→ 相册里选它；或点登录框里的“手机号”登录。登录后点底栏“手机版”切换回手机版编辑。"
+                : "微信登录只用扫码，不会跳到微信 App。用另一台手机的微信扫这个码，扫完直接在 App 里进文档。也可以保存二维码到相册，再到微信「扫一扫」→ 相册里选它；或点登录框里的“手机号”登录。登录后点右下角“显示”，再点底栏“手机版”切换回手机版编辑。")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
             HStack(spacing: 12) {
@@ -1130,9 +1232,17 @@ struct ContentView: View {
 
     private var mobileLoginTipCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("手机版登录页没有二维码")
-                .font(.headline)
-            Text("这个页面是手机版登录，微信登录会跳到微信去。建议点“手机号”登录，或点底栏“电脑版”切换到电脑版扫码登录。")
+            HStack {
+                Text("手机版登录页没有二维码")
+                    .font(.headline)
+                Spacer()
+                Button { model.dismissMobileLoginTip() } label: {
+                    Image(systemName: "xmark")
+                }
+            }
+            Text(model.barsVisible
+                ? "这个页面是手机版登录，微信登录会跳到微信去。建议点“手机号”登录，或点底栏“电脑版”切换到电脑版扫码登录。"
+                : "这个页面是手机版登录，微信登录会跳到微信去。建议点“手机号”登录，或先点右下角“显示”，再点底栏“电脑版”切换到电脑版扫码登录。")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
         }
