@@ -888,8 +888,11 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
     }
 
     /// 导航策略：微信跳转 / 小程序中转一律拦；QQ 跳转照旧调起
-    /// QQ；主框架跳到非腾讯域名先问用户；未知 scheme 拦下提示。
-    /// 返回 true 表示已处理（拦下或转交系统），调用方 cancel。
+    /// QQ；主框架跳到非腾讯域名先问用户。页面内部协议
+    /// （jsbridge 等桥接、javascript）和非用户点击触发的未知
+    /// scheme 静默拦下不弹窗——腾讯文档页面自己会发 jsbridge://
+    /// 跟宿主通信，弹窗只会打扰看表；只有用户点出来的真外部
+    /// 跳转才提示。返回 true 表示已处理，调用方 cancel。
     private func handleSpecialNavigation(_ url: URL, isMainFrame: Bool,
                                          navigationType: WKNavigationType) -> Bool {
         if url.scheme == "weixin" {
@@ -901,19 +904,25 @@ extension WebViewModel: WKNavigationDelegate, WKUIDelegate {
             // 微信小程序中转短链页，点进去就进了微信，回不来；拦下留在 App 里。
             return true
         }
-        if let scheme = url.scheme, ["mqq", "mqqapi"].contains(scheme) {
-            UIApplication.shared.open(url)
-            return true
-        }
-        if let scheme = url.scheme, ["tel", "mailto", "sms"].contains(scheme) {
-            UIApplication.shared.open(url)
-            return true
-        }
         if let scheme = url.scheme, ["about", "blob", "data"].contains(scheme) {
             return false
         }
+        if let scheme = url.scheme?.lowercased(),
+           scheme == "javascript" || scheme.hasSuffix("bridge") {
+            // jsbridge 等页面内部桥接协议：静默拦下，绝不弹窗。
+            return true
+        }
+        if let scheme = url.scheme, ["mqq", "mqqapi", "tel", "mailto", "sms"].contains(scheme) {
+            // 只认用户点击，页面自动触发的静默拦下。
+            if navigationType == .linkActivated {
+                UIApplication.shared.open(url)
+            }
+            return true
+        }
         guard url.scheme == "http" || url.scheme == "https" else {
-            blockedMessage = "已拦下外部跳转（\(url.scheme ?? "未知")://），留在预调表里。"
+            if navigationType == .linkActivated {
+                blockedMessage = "已拦下外部跳转（\(url.scheme ?? "未知")://），留在预调表里。"
+            }
             return true
         }
         // 子框架（登录 iframe 等）不拦；主框架只放行腾讯系域名。
